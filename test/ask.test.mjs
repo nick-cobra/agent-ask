@@ -624,6 +624,16 @@ test("a question with very many lines does not delay the result of a failure", a
   assert.equal(failure.agentError, "no: [removed]");
 });
 
+test("the usage is plain JSON, which looks the same everywhere", async (t) => {
+  const { record } = testFolder(t);
+  const question = "Is the plan good?";
+  const usage = { toJSON: (key) => (key === "usage" ? question : `at ${key}`), more: 1 };
+  const read = () => ({ usage, error: { text: "no" } });
+  const result = await ask({ adapter: standInAdapter({ record }, { read }), question });
+  assert.equal(JSON.stringify(result).includes(question), false);
+  assert.equal(result.usage, "at 0");
+});
+
 test("a usage that is almost too deep never makes the call throw", async () => {
   const { supports } = standInAdapter({});
   const nested = (depth) => {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { checkSchema, checkValue } from "../src/schema.mjs";
+import { checkSchema, checkValue, readSchema } from "../src/schema.mjs";
 import { ask } from "../src/index.mjs";
 import { cleanError, hasPrivateText, nameHider } from "../src/result.mjs";
 import { standInAdapter, testFolder } from "../test-support/stand-in.mjs";
@@ -91,6 +91,11 @@ test("definitions that multiply the work are checked quickly", () => {
   // A right answer behind such a branch is still found.
   branching.properties.a = { anyOf: [{ $ref: "#/$defs/n" }, {}] };
   assert.equal(checkValue(branching, { a }), null);
+  // Two different definitions that both lead to the same one.
+  const both = { anyOf: [{ $ref: "#/$defs/n" }, { $ref: "#/$defs/m" }] };
+  const n = { type: "array", items: both };
+  const pair = { ...object({ a: both }), $defs: { n, m: { ...n, maxItems: 3 } } };
+  assert.match(checkValue(pair, { a }), /#\/a: matches no schema/);
 });
 
 test("a right answer behind definitions that multiply the work is accepted", () => {
@@ -135,7 +140,7 @@ test("the comparison with large values counts as work too", () => {
       { type: "array", items: { enum: [large, {}] } },
       Array.from({ length: 3_000 }, () => ({})),
     ],
-    "many names in required": [{ anyOf: many(() => all) }, large],
+    "many names in required": [{ anyOf: many(() => ({ ...all })) }, large],
     "enum of numbers": [{ type: "array", items: { enum: numbers } }, numbers.map(() => 199_999)],
   };
   for (const [name, [node, a]] of Object.entries(cases)) {
@@ -420,6 +425,57 @@ test("a very long chain of definitions is checked quickly", () => {
   assert.match(checkSchema({ ...object({}), $defs }), /#\/\$defs\/d[0-7]: .* leads back to itself/);
 });
 
+test("a value is checked through a very long chain of definitions", () => {
+  const links = {
+    $ref: (next) => next,
+    "one anyOf": (next) => ({ anyOf: [next] }),
+    "two in anyOf": (next) => ({ anyOf: [{ type: "null" }, next] }),
+  };
+  for (const [name, link] of Object.entries(links)) {
+    const $defs = { d0: { type: "integer" } };
+    for (let index = 1; index < 15_000; index++)
+      $defs[`d${index}`] = link({ $ref: `#/$defs/d${index - 1}` });
+    const { schema, problem } = readSchema({
+      ...object({ a: { $ref: "#/$defs/d14999" } }),
+      $defs,
+    });
+    assert.equal(problem ?? checkSchema(schema), null, name);
+    assert.equal(checkValue(schema, { a: 1 }), null, name);
+    assert.match(checkValue(schema, { a: "x" }), /^#\/a: (wrong type|matches no schema)/, name);
+  }
+});
+
+test("every schema on the way through anyOf must fit", () => {
+  const inner = { type: "integer", anyOf: [{ minimum: 5 }, { maximum: 1 }] };
+  const schema = object({ a: { anyOf: [{ type: "null" }, { ...inner }, { const: 3 }] } });
+  assert.equal(checkSchema(schema), null);
+  for (const a of [null, 5, 1, 3]) assert.equal(checkValue(schema, { a }), null);
+  for (const a of [2, 5.5, "x"]) assert.match(checkValue(schema, { a }), /#\/a: matches no schema/);
+  const own = object({ a: inner });
+  assert.match(checkValue(own, { a: 2 }), /#\/a: matches no schema/);
+  assert.match(checkValue(own, { a: 5.5 }), /#\/a: wrong type/);
+});
+
+test("a private text inside of a name that is JSON is hidden", async (t) => {
+  const { record } = testFolder(t);
+  for (const question of ['secret "budget" number', 'a "b"']) {
+    let name = question;
+    for (let depth = 0; depth < 4; depth++) {
+      // The short one is hidden only as the whole name, so without the quotes around it.
+      name = JSON.stringify(name).slice(
+        question.length < 8 ? 1 : 0,
+        question.length < 8 ? -1 : undefined,
+      );
+      const { failure } = await ask({
+        adapter: standInAdapter({ record, output: "{}" }),
+        question,
+        schema: object({ [name]: { type: "integer" } }),
+      });
+      assert.match(failure.message, /#: "\[removed\]" is missing/);
+    }
+  }
+});
+
 test("a private text that goes over several names is hidden", async (t) => {
   const { record } = testFolder(t);
   const { failure } = await ask({
@@ -443,6 +499,7 @@ test("only the JSON of a schema counts, up to 1 MB", async () => {
     [hidden, /unknown property "score"/],
     [circle, /not a JSON object/],
     [object({ a: { const: JSON.parse("1e400") } }), /number that is too large/],
+    [object({ a: { const: new Number(Infinity) } }), /number that is too large/],
     [object({}, { title: "t".repeat(1024 * 1024) }), /longer than 1 MB/],
   ];
   for (const [schema, message] of cases) {

@@ -1,6 +1,8 @@
 // The part of JSON Schema 2020-12 that every supported agent accepts.
 // `checkSchema` runs before the question is sent, `checkValue` on the answer.
 
+import { isNumberObject } from "node:util/types";
+
 const TYPES = ["object", "array", "string", "number", "integer", "boolean", "null"];
 const KEYWORDS = new Set([
   "type",
@@ -67,7 +69,8 @@ export function readSchema(schema) {
   let text;
   let isFinite = true;
   const look = (_, value) => {
-    if (typeof value === "number") isFinite &&= Number.isFinite(value);
+    // JSON also writes a Number object as a number.
+    if (typeof value === "number" || isNumberObject(value)) isFinite &&= Number.isFinite(+value);
     return value;
   };
   try {
@@ -288,18 +291,43 @@ export function checkValue(schema, value, show = (name) => name) {
     }
     return isLate;
   };
+  // References and "anyOf" are followed in loops, so only the depth of the value counts.
+  const resolve = (node) => {
+    let found = node;
+    while (has(found, "$ref") && !spend(1)) found = schema.$defs[REFERENCE.exec(found.$ref)[1]];
+    return found;
+  };
+  /** Looks for a way through the "anyOf" of a schema, on which every schema fits. */
+  const fitsAny = (node, item) => {
+    const left = [...node.anyOf].reverse();
+    const tried = new Set();
+    while (left.length > 0) {
+      const option = resolve(left.pop());
+      if (tried.has(option)) continue;
+      tried.add(option);
+      if (check(option, item)) continue;
+      if (!has(option, "anyOf")) return true;
+      for (const next of [...option.anyOf].reverse()) left.push(next);
+    }
+    return false;
+  };
   // Work can only multiply at an "anyOf", so its results are remembered.
   const results = new Map();
-  const visit = (node, item) => {
+  const visit = (given, item) => {
+    const node = resolve(given);
     if (!has(node, "anyOf")) return check(node, item);
     if (!results.has(node)) results.set(node, new Map());
     const known = results.get(node);
-    if (!known.has(item)) known.set(item, check(node, item));
+    if (!known.has(item)) {
+      const problem = check(node, item);
+      const isRight = !problem && fitsAny(node, item);
+      known.set(item, isRight ? null : (problem ?? wrong('matches no schema in "anyOf"')));
+    }
     return known.get(item);
   };
+  /** Everything but the "anyOf" of the schema itself. */
   const check = (node, item) => {
     if (spend(typeof item === "string" ? 1 + item.length : 1)) return wrong("");
-    if (has(node, "$ref")) return visit(schema.$defs[REFERENCE.exec(node.$ref)[1]], item);
 
     const type = typeOf(item);
     if (has(node, "type")) {
@@ -350,9 +378,6 @@ export function checkValue(schema, value, show = (name) => name) {
         const problem = within((show) => show(name), visit(child, item[name]));
         if (problem) return problem;
       }
-    }
-    if (has(node, "anyOf") && node.anyOf.every((option) => visit(option, item) !== null)) {
-      return wrong('matches no schema in "anyOf"');
     }
     return null;
   };

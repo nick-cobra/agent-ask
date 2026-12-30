@@ -118,7 +118,7 @@ export function hasPrivateText(text, secrets) {
 
 /**
  * Returns a function that gives a name of the schema for a message. A name with a
- * longer private text is hidden. A short one is hidden only when it is the whole
+ * longer private text is hidden, also when the name is JSON with this text inside. A short one is hidden only when it is the whole
  * name, because the message must stay clear. All searches of one call share the limit.
  */
 export function nameHider(secrets) {
@@ -127,12 +127,16 @@ export function nameHider(secrets) {
   );
   let left = MAX_SEARCH_MS;
   return (name) => {
-    if (whole.has(name) || left <= 0) return "[removed]";
+    if (left <= 0) return "[removed]";
     const texts = privateTexts(secrets);
     const begin = performance.now();
-    const isHidden = texts.some(
-      ({ form, isShort }) => (!isShort && name.includes(form)) || performance.now() - begin > left,
-    );
+    const isIn = (layer) =>
+      whole.has(layer) ||
+      texts.some(
+        ({ form, isShort }) =>
+          (!isShort && layer.includes(form)) || performance.now() - begin > left,
+      );
+    const isHidden = isIn(name) || layersOf(name).some(isIn);
     left -= performance.now() - begin;
     return isHidden ? "[removed]" : name;
   };

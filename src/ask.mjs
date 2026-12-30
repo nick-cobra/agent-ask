@@ -282,7 +282,8 @@ function checkOutcome(outcome) {
     text: text(outcome?.text) ?? "",
     model: text(outcome?.model) || undefined,
     conversation: text(outcome?.conversation) || undefined,
-    usage: [null, "null"].includes(jsonOf(usage)) ? undefined : usage,
+    // Only plain JSON, which looks the same wherever it is printed.
+    usage: JSON.parse(jsonOf(usage) ?? "null") ?? undefined,
   };
   const malformed = outcome?.text !== undefined && text(outcome.text) === undefined;
   if (error || malformed) {

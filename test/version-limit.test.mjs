@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
+import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -91,16 +92,25 @@ test("a start that fails with an event is a failure, or the end of the call", as
     ["EMFILE", "other"],
     ["EMFILE", "cancelled", ({ control }) => control.abort()],
     ["EMFILE", "timed-out", ({ delay }) => delay()],
+    // Also while the library looks whether the folder is the reason.
+    ["ENOENT", "cancelled", null, ({ control }) => control.abort()],
+    ["ENOENT", "timed-out", null, ({ delay }) => delay()],
   ];
-  for (const [reason, code, before] of cases) {
+  const { access } = fsPromises;
+  for (const [reason, code, before, during] of cases) {
     const control = new AbortController();
     let later = 0;
+    const delay = () => (later = 60_000);
     t.mock.method(performance, "now", () => now() + later);
+    t.mock.method(fsPromises, "access", (path, mode) => {
+      if (/agent-ask-[^/]*$/.test(path)) during?.({ control, delay });
+      return access(path, mode);
+    });
     t.mock.method(childProcess, "spawn", () => {
       // Node.js gives this program no input and no output.
       const child = new EventEmitter();
       setImmediate(() => {
-        before?.({ control, delay: () => (later = 60_000) });
+        before?.({ control, delay });
         child.emit("error", Object.assign(new Error("no start"), { code: reason }));
       });
       return child;

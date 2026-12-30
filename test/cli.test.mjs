@@ -119,6 +119,19 @@ export default { name: "long", supports, request: () => ({ text: '{"a":' + list 
   assert.equal(JSON.parse(stdout).ok, true);
 });
 
+test("a number in the schema file that is too large is refused", (t) => {
+  const { folder, record } = testFolder(t);
+  const schema = join(folder, "schema.json");
+  writeFileSync(
+    schema,
+    '{"type":"object","properties":{"a":{"const":1e400}},"required":["a"],"additionalProperties":false}',
+  );
+  const adapter = adapterFile(folder, { record, output: '{"a":null}' });
+  const { status, stderr } = run(["--adapter", adapter, "--schema", schema, "Q"]);
+  assert.equal(status, 1);
+  assert.match(stderr, /schema-not-supported: .*number that is too large/);
+});
+
 test("a failure goes to the error output", (t) => {
   const { folder, record } = testFolder(t);
   const scenario = { record, output: "half", errorOutput: "[limit-reached] wait\n", exitCode: 1 };

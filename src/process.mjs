@@ -310,10 +310,13 @@ export async function runProgram({
     stdio: ["pipe", "pipe", "pipe"],
   });
   if (error) {
+    // The same codes also come from a wrong folder. A network folder can take long to answer.
+    const isMissing =
+      ["ENOENT", "EACCES"].includes(error.code) &&
+      (await Promise.race([isFolder(cwd), wait(250).then(() => false)]));
     if (signal?.aborted) return { started: false, code: "cancelled", remaining: [] };
     if (performance.now() >= deadline) return { started: false, code: "timed-out", remaining: [] };
-    // The same codes also come from a wrong folder.
-    if (["ENOENT", "EACCES"].includes(error.code) && (await isFolder(cwd))) {
+    if (isMissing) {
       return { started: false, code: "not-installed", remaining: [] };
     }
     const detail = `The program could not be started: ${error.code ?? "unknown reason"}.`;
