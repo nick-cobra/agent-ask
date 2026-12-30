@@ -1,0 +1,30 @@
+{
+  "name": "agent-ask",
+  "version": "0.1.0-dev.0",
+  "description": "Ask an AI coding agent for an opinion, safely: it can read what you give it and change nothing.",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nick-cobra/agent-ask.git"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "exports": {
+    ".": "./src/index.mjs"
+  },
+  "bin": {
+    "agent-ask": "bin/agent-ask.mjs"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "LICENSE",
+    "README.md",
+    "CHANGELOG.md"
+  ]
+}
