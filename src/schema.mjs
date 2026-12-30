@@ -42,7 +42,8 @@ function withinStack(check) {
 /** Returns what is wrong with the schema and where, or null. */
 export function checkSchema(schema) {
   if (!isObject(schema)) return "the schema is not a JSON object";
-  if ([schema.type].flat().join() !== "object") {
+  const top = [schema.type].flat();
+  if (top.length !== 1 || top[0] !== "object") {
     return 'the top level must have "type": "object"';
   }
   const definitions = has(schema, "$defs") ? schema.$defs : {};

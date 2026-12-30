@@ -155,10 +155,12 @@ async function findAgent(program, { environment, cwd, signal, deadline }) {
   if (!program.systems.includes(process.platform)) {
     return refused("version-not-supported", { detail: `System: ${process.platform}.` });
   }
+  // The search for the program and its version together get this time.
+  const versionDeadline = Math.min(deadline, Date.now() + VERSION_TIMEOUT_MS);
   // One absolute path for both starts, so the checked program is the one that is asked.
   const { value: command, code } = await withinCall(
     findProgram(program.command, environment.PATH),
-    { deadline, signal },
+    { deadline: versionDeadline, signal },
   );
   if (code) return refused(code);
   if (!command) return refused("not-installed");
@@ -169,7 +171,7 @@ async function findAgent(program, { environment, cwd, signal, deadline }) {
     cwd,
     env: environment,
     input: "",
-    timeoutMs: Math.min(VERSION_TIMEOUT_MS, Math.max(1, deadline - Date.now())),
+    timeoutMs: Math.max(1, versionDeadline - Date.now()),
     signal,
     outputLimit: MAX_VERSION_BYTES,
   });
@@ -243,7 +245,7 @@ async function readOutcome(program, run, call) {
     return checkOutcome(failed ? { ...outcome, error } : outcome);
   } catch {
     // An agent that fails or is stopped can leave output that its adapter cannot read.
-    return checkOutcome({ text: run.stdout, error });
+    return { ...checkOutcome({ text: run.stdout, error }), unread: true };
   }
 }
 
@@ -293,11 +295,12 @@ export async function ask(input) {
     remainingFolder: null,
     failure: null,
   };
-  const fail = (code, more) => ({
+  const fail = (code, { detail, ...more } = {}) => ({
     ...result,
     ok: false,
     answer: null,
-    failure: failure(code, more),
+    // The detail can name a part of the schema that is also private text.
+    failure: failure(code, { detail: detail && cleanError(detail, secrets), ...more }),
   });
 
   const unsupported = unsupportedOption(adapter.supports, options);
@@ -361,7 +364,7 @@ export async function ask(input) {
 function judge({ code, outcome }, { text, cut, options }) {
   if (code === "output-too-large") {
     // Without a long answer, only the notes of the agent were too long.
-    return cut
+    return cut && !outcome.unread
       ? { code: "answer-too-large" }
       : { code: "other", detail: "It printed more than 64 MB." };
   }
@@ -479,11 +482,19 @@ async function askRemote(adapter, call, { deadline, signal, onStart }) {
   const cancel = () => stop("cancelled");
   signal?.addEventListener("abort", cancel, { once: true });
   try {
-    onStart?.();
     const answer = (async () => adapter.request(call, control.signal))().catch((error) => ({
       error: { text: String(error?.message ?? error) },
     }));
+    try {
+      onStart?.();
+    } catch (error) {
+      // The request must end before the caller gets its own error back.
+      cancel();
+      throw error;
+    }
     const outcome = checkOutcome(await Promise.race([answer, stopped]));
+    // Busy code can delay the timer, but not the end of the time.
+    if (Date.now() >= deadline) stop("timed-out");
     return { agentState: code ? "stopped" : "ended", code, outcome };
   } finally {
     clearTimeout(timer);

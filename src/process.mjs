@@ -45,11 +45,19 @@ export async function fileIdentity(path) {
 /** Every process of this computer: number, parent, group and start time. Null after a failure. */
 function processTable() {
   return new Promise((resolve) => {
+    // On a busy computer `ps` can also need long to end, so its end is not awaited.
+    const timer = setTimeout(() => resolve(null), LOOK_TIMEOUT_MS);
     execFile(
       "/bin/ps",
       ["-axo", "pid=,ppid=,pgid=,stat=,lstart="],
-      { env: { LC_ALL: "C" }, maxBuffer: 16 * 1024 * 1024, timeout: LOOK_TIMEOUT_MS },
+      {
+        env: { LC_ALL: "C" },
+        maxBuffer: 16 * 1024 * 1024,
+        timeout: LOOK_TIMEOUT_MS,
+        killSignal: "SIGKILL",
+      },
       (error, stdout) => {
+        clearTimeout(timer);
         if (error) return resolve(null);
         const rows = stdout.split("\n").flatMap((line) => {
           const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.+?)\s*$/.exec(line);
@@ -193,7 +201,13 @@ export async function runProgram({
   onStart,
 }) {
   if (signal?.aborted) return { started: false, code: "cancelled", remaining: [] };
-  const child = spawn(command, args, { cwd, env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(command, args, {
+    cwd,
+    // Node.js adds this variable by itself when it is not named here.
+    env: { NODE_V8_COVERAGE: undefined, ...env },
+    detached: true,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
   for (const stream of child.stdio) stream.on("error", () => {});
   let stop;
   const stopped = new Promise((resolve) => (stop = resolve));

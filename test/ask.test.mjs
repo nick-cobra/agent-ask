@@ -142,8 +142,10 @@ test("the agent gets the instructions in their order and then the question", asy
 });
 
 test("the agent sees only the listed variables and the passed ones", async (t) => {
-  const { record, starts } = testFolder(t);
+  const { folder, record, starts } = testFolder(t);
   const set = { AGENT_ASK_SECRET: "hidden", AGENT_ASK_PASSED: "passed", LC_ALL: "C" };
+  // Node.js itself would hand this one on.
+  set.NODE_V8_COVERAGE = join(folder, "coverage");
   Object.assign(process.env, set);
   t.after(() => Object.keys(set).forEach((name) => delete process.env[name]));
   await ask({ adapter: standInAdapter({ record }), question: "Q", passEnv: ["AGENT_ASK_PASSED"] });
@@ -382,6 +384,58 @@ test("a long log of the agent is not called a long answer", async (t) => {
   const { failure } = await ask({ adapter, question: "Q" });
   assert.equal(failure.code, "other");
   assert.match(failure.message, /64 MB/);
+});
+
+test("a long log that the adapter cannot read is not called a long answer", async (t) => {
+  const { record } = testFolder(t);
+  const adapter = standInAdapter(
+    { record, outputBytes: 64 * 1024 * 1024 + 1 },
+    { read: ({ stdout }) => JSON.parse(stdout) },
+  );
+  const { failure } = await ask({ adapter, question: "Q" });
+  assert.equal(failure.code, "other");
+});
+
+test("over HTTP, onStart runs after the request began, and its error ends the request", async () => {
+  const { supports } = standInAdapter({});
+  const steps = [];
+  const mistake = new Error("a mistake of the caller");
+  const request = (call, signal) => {
+    steps.push("request");
+    return new Promise(() => signal.addEventListener("abort", () => steps.push("aborted")));
+  };
+  const onStart = () => {
+    steps.push("onStart");
+    throw mistake;
+  };
+  const pending = ask({ adapter: { name: "a", supports, request }, question: "Q", onStart });
+  await assert.rejects(pending, mistake);
+  assert.deepEqual(steps, ["request", "onStart", "aborted"]);
+});
+
+test("over HTTP, an answer after the time is over does not count", async () => {
+  const { supports } = standInAdapter({});
+  const request = () => {
+    const end = Date.now() + 300;
+    while (Date.now() < end);
+    return { text: "late" };
+  };
+  const adapter = { name: "a", supports, request };
+  const { failure } = await ask({ adapter, question: "Q", timeoutMs: 200 });
+  assert.equal(failure.code, "timed-out");
+  assert.equal(failure.uncheckedText, "late");
+});
+
+test("a name in the schema that is also the question is not in the message", async (t) => {
+  const { record } = testFolder(t);
+  const named = { ...schema, properties: { privateField: { type: "string" } } };
+  named.required = ["privateField"];
+  for (const question of ["privateField", "a"]) {
+    const adapter = standInAdapter({ record, output: "{}" });
+    const { failure } = await ask({ adapter, question, schema: named });
+    assert.equal(failure.code, "schema-mismatch");
+    assert.equal(failure.message.includes("privateField"), false);
+  }
 });
 
 test("a number that JSON cannot represent is refused", async (t) => {

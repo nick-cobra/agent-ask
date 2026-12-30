@@ -63,6 +63,12 @@ test("each accepted keyword can stand alone", () => {
   assert.match(checkValue(object({ a: { pattern: "a" } }), { a: "b" }), /"pattern"/);
 });
 
+test("a type that is not a text is refused", () => {
+  for (const type of [{ toString: null }, [{ toString: null }], null, []]) {
+    assert.match(checkSchema({ ...complete, type }), /top level/);
+  }
+});
+
 test("a type can be a list also at the top level", () => {
   assert.equal(checkSchema({ ...complete, type: ["object"] }), null);
 });

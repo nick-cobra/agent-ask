@@ -6,8 +6,9 @@ import { isAlive, standInAdapter, testFolder } from "../test-support/stand-in.mj
 
 // These tests have a file of their own, because they take `ps` away from the
 // whole test process.
-const withoutTable = (t) => {
-  t.mock.method(childProcess, "execFile", (file, args, options, done) => done(new Error("no ps")));
+const fails = (file, args, options, done) => done(new Error("no ps"));
+const withoutTable = (t, execFile = fails) => {
+  t.mock.method(childProcess, "execFile", execFile);
   syncBuiltinESMExports();
 };
 
@@ -29,6 +30,19 @@ test("without the process table, the agent and its process group are still ended
     assert.equal(isAlive(pid), false);
     assert.equal(isAlive(child), false);
   }
+});
+
+test("a process table that never comes does not delay the end", async (t) => {
+  withoutTable(t, () => {});
+  const { ask } = await import("../src/index.mjs");
+  const { record, starts } = testFolder(t);
+  const adapter = standInAdapter({ record, hang: true });
+  const begin = Date.now();
+  const { failure, remainingProcesses } = await ask({ adapter, question: "Q", timeoutMs: 3_500 });
+  assert.ok(Date.now() - begin < 3_500 + 10_000);
+  assert.equal(failure.code, "timed-out");
+  assert.deepEqual(remainingProcesses, []);
+  assert.equal(isAlive(starts()[0].pid), false);
 });
 
 test("without the process table, a process that refuses signals is reported", async (t) => {

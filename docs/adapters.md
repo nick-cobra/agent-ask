@@ -68,4 +68,4 @@ When the agent cannot be asked, for example because nobody is signed in, `prepar
 
 ## An agent without a local program
 
-[examples/http-agent.mjs](../examples/http-agent.mjs) is a complete example. The adapter has one function `request(call, signal)` instead of `program`. It gets the same `call` and returns, or promises, the same object as `read`. It must stop when `signal` aborts. The core starts no program, and `agentVersion` is null.
+[examples/http-agent.mjs](../examples/http-agent.mjs) is a complete example. The adapter has one function `request(call, signal)` instead of `program`. It gets the same `call` and returns, or promises, the same object as `read`. It must stop when `signal` aborts. The core starts no program, and `agentVersion` is null. `onStart` of the caller runs as soon as `request` was called.
