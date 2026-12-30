@@ -504,6 +504,18 @@ test("private text in the message about a schema leaves only the fixed words", a
       assert.deepEqual([failure.code, failure.message], ["schema-mismatch", message], text);
     }
   }
+  // The whole line of the command counts, and a word of the library that stands again in a name.
+  for (const [question, name] of [
+    ["mismatch: The answer does not match the schema. #/id", "id"],
+    ["answer", "answer"],
+  ]) {
+    const { failure } = await ask({
+      adapter: standInAdapter({ record, output: `{"${name}":"x"}` }),
+      question,
+      schema: object({ [name]: { type: "integer" } }),
+    });
+    assert.equal(failure.message, fixed);
+  }
   // Also when the name is JSON with the text inside.
   const question = 'the "budget" number';
   const name = JSON.stringify(JSON.stringify(question));

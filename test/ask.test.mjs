@@ -639,7 +639,7 @@ test("an ID that the adapter chose is known when the agent reports none", async 
   }
 });
 
-test("a change of the schema by an adapter does not change the check", async (t) => {
+test("a change of the schema by the caller or an adapter does not change the check", async (t) => {
   const { record } = testFolder(t);
   const strict = { ...schema, properties: { good: { $ref: "#/$defs/yes" } } };
   strict.$defs = { yes: { type: "string", pattern: "^yes$" } };
@@ -652,6 +652,15 @@ test("a change of the schema by an adapter does not change the check", async (t)
   const adapter = standInAdapter({ record, output: '{"good":"no"}' }, { prepare: change });
   const { failure } = await ask({ adapter, question: "Q", schema: strict });
   assert.equal(failure.code, "schema-mismatch");
+
+  const own = structuredClone(strict);
+  const later = await ask({
+    adapter: standInAdapter({ record, output: '{"good":"no"}' }),
+    question: "Q",
+    schema: own,
+    onStart: () => (own.$defs.yes = {}),
+  });
+  assert.equal(later.failure?.code, "schema-mismatch");
 });
 
 test("a forgotten await in an adapter does not end the program", async (t) => {

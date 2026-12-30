@@ -288,7 +288,7 @@ function checkOutcome(outcome) {
   const checked = {
     text: text(outcome?.text) ?? "",
     model: text(outcome?.model) || undefined,
-    conversation: text(outcome?.conversation) || undefined,
+    conversation: text(outcome?.conversation),
     // Only plain JSON, which looks the same wherever it is printed.
     usage: JSON.parse(jsonOf(usage) ?? "null") ?? undefined,
   };

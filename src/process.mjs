@@ -11,7 +11,7 @@ const FORCE_AFTER_MS = 5_000;
 // With one last look, the end of the output and the deletion of the folder, a
 // call still returns within 10 seconds.
 const GIVE_UP_AFTER_MS = 5_500;
-const MORE_ROUNDS_MS = 2_000;
+const MORE_ROUNDS_MS = 1_000;
 const POLL_MS = 50;
 const DRAIN_QUIET_MS = 50;
 const DRAIN_LIMIT_MS = 500;
