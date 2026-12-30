@@ -70,7 +70,8 @@ function processTable() {
         resolve(rows);
       },
     );
-  });
+    // The start of `ps` can also fail at once.
+  }).catch(() => null);
 }
 
 function send(pid, name) {
@@ -155,8 +156,10 @@ async function endFamily(family) {
     asked.add(pid);
   };
   let left = [];
+  let isHidden = false;
   while (Date.now() - begin < GIVE_UP_AFTER_MS) {
     const { members, unsure, hidden } = await family.look();
+    isHidden = hidden;
     left = [...new Set([...(hidden ? [family.root] : []), ...members, ...unsure])];
     if (left.length === 0) return [];
     if (Date.now() - begin >= FORCE_AFTER_MS) {
@@ -169,11 +172,11 @@ async function endFamily(family) {
     await wait(POLL_MS);
   }
   // The last signal can have worked after the last look.
-  return left.filter((pid) => exists(pid) || (pid === family.root && family.hasGroup()));
+  return left.filter((pid) => (isHidden && pid === family.root ? family.hasGroup() : exists(pid)));
 }
 
-/** Keeps the first `limit` bytes of a stream and says when there were more. */
-function collectStart(stream, limit, onOverflow) {
+/** Keeps the first `limit` bytes of a stream. */
+function collectStart(stream, limit) {
   const decoder = new StringDecoder("utf8");
   let bytes = 0;
   let text = "";
@@ -181,7 +184,6 @@ function collectStart(stream, limit, onOverflow) {
     if (bytes > limit || stream.isComplete) return;
     text += decoder.write(chunk.subarray(0, limit - bytes));
     bytes += chunk.length;
-    if (bytes > limit) onOverflow();
   });
   // A character that is cut at the end must not disappear without a sign.
   return () => (bytes > limit ? text : text + decoder.end());
@@ -249,7 +251,14 @@ export async function runProgram({
   for (const stream of child.stdio) stream.on("error", () => {});
   let stop;
   const stopped = new Promise((resolve) => (stop = resolve));
-  const readOutput = collectStart(child.stdout, outputLimit, () => stop("output-too-large"));
+  let written = 0;
+  for (const stream of [child.stdout, child.stderr]) {
+    stream.on("data", (chunk) => {
+      if (!stream.isComplete) written += chunk.length;
+      if (written > outputLimit) stop("output-too-large");
+    });
+  }
+  const readOutput = collectStart(child.stdout, outputLimit);
   const readErrorOutput = collectEnd(child.stderr, ERROR_OUTPUT_BYTES);
   let end = { exitCode: null, exitSignal: null };
   const ended = new Promise((resolve) => {
@@ -306,6 +315,8 @@ export async function runProgram({
   return {
     started: true,
     stopped: stopReason,
+    // It can also become clear only after the end of the program.
+    tooLarge: written > outputLimit,
     ...end,
     stdout: readOutput(),
     stderr: readErrorOutput(),

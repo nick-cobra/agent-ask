@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { ask } from "../src/index.mjs";
+import { runProgram } from "../src/process.mjs";
 import { isAlive, standInAdapter, testFolder, until } from "../test-support/stand-in.mjs";
 
 const command = fileURLToPath(new URL("../bin/agent-ask.mjs", import.meta.url));
@@ -237,4 +238,22 @@ test("a private folder that cannot be deleted is reported", async (t) => {
   );
   assert.equal(result.ok, true);
   assert.equal(locked, join(result.remainingFolder, "locked"));
+});
+
+test("output over the limit is noticed also when it arrives after the end", async () => {
+  const start = () =>
+    runProgram({
+      command: "/bin/sh",
+      args: ["-c", "/usr/bin/printf '%05000d' 0"],
+      cwd: process.cwd(),
+      env: {},
+      input: "",
+      deadline: Date.now() + 10_000,
+      outputLimit: 1_000,
+    });
+  const runs = await Promise.all(Array.from({ length: 8 }, start));
+  assert.deepEqual(
+    runs.map(({ tooLarge }) => tooLarge),
+    Array(8).fill(true),
+  );
 });

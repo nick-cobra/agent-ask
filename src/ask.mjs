@@ -184,7 +184,7 @@ async function findAgent(program, { environment, cwd, signal, deadline }) {
     return refused(run.stopped, { remaining });
   }
   // A cut output could hide the part that shows another version.
-  const version = run.exitCode === 0 && !run.stopped ? readVersion(program, run.stdout) : null;
+  const version = run.exitCode === 0 && !run.tooLarge ? readVersion(program, run.stdout) : null;
   if (!version) {
     return refused("version-not-supported", { detail: "It could not be read.", remaining });
   }
@@ -505,7 +505,7 @@ async function askProgram({ program }, call, { environment, deadline, signal, on
     version,
     remaining,
     agentState: run.stopped ? "stopped" : "ended",
-    code: run.stopped ?? (outcome.late ? "timed-out" : null),
+    code: run.stopped ?? (run.tooLarge ? "output-too-large" : outcome.late ? "timed-out" : null),
     conversation: prepared.conversation,
     outcome,
   };

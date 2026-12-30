@@ -176,6 +176,16 @@ test("an instruction file that is a pipe is refused and not waited for", (t) => 
   assert.equal(run(args).status, 2);
 });
 
+test("a private line that ends with spaces is removed as a whole", () => {
+  const secrets = { question: "Is it there?", instructions: ["a\nPIN42   \nb"], values: [] };
+  assert.equal(cleanError("no: PIN42   \n", secrets), "no: [removed]");
+});
+
+test("a short value that JSON writes in a longer form empties the error line", () => {
+  const secrets = { question: "Is it there?", instructions: [], values: ["\u0001\u0002"] };
+  assert.equal(cleanError("no: \\u0001\\u0002", secrets), "");
+});
+
 test("two private texts that overlap are both removed", () => {
   const values = ["SHAREDLINE\nsecret"];
   const secrets = { question: "start\nSHAREDLINE", instructions: [], values };

@@ -92,11 +92,27 @@ test("definitions that multiply the work are checked quickly", () => {
   assert.equal(checkValue(branching, { a }), null);
 });
 
+test("a right answer behind definitions that multiply the work is accepted", () => {
+  const $defs = { n30: { type: "integer" } };
+  for (let index = 0; index < 30; index++) {
+    const next = { $ref: `#/$defs/n${index + 1}` };
+    $defs[`n${index}`] = { anyOf: [next, next] };
+  }
+  const chain = {
+    ...object({ a: { anyOf: [{ $ref: "#/$defs/n0" }, { type: "string" }] } }),
+    $defs,
+  };
+  assert.equal(checkValue(chain, { a: "x" }), null);
+});
+
 test("a check that takes too long ends with a clear result", (t) => {
   let now = 0;
   t.mock.method(performance, "now", () => (now += 600));
   const list = object({ a: { type: "array", items: { type: "integer" } } });
-  assert.match(checkValue(list, { a: Array(30_000).fill(0) }), /too much work/);
+  assert.match(
+    checkValue(list, { a: Array.from({ length: 30_000 }, (_, index) => index) }),
+    /too much work/,
+  );
 });
 
 test("an answer with a million small parts is accepted", () => {

@@ -392,6 +392,23 @@ test("a long log of the agent is not called a long answer", async (t) => {
   assert.match(failure.message, /64 MB/);
 });
 
+test("a long error output counts as output too", async (t) => {
+  const { record } = testFolder(t);
+  const adapter = standInAdapter({ record, output: "a", errorBytes: 65 * 1024 * 1024 });
+  const { failure } = await ask({ adapter, question: "Q" });
+  assert.equal(failure.code, "other");
+  assert.match(failure.message, /64 MB/);
+});
+
+test("a very large report of a failed agent is searched for private text", async (t) => {
+  const { record } = testFolder(t);
+  const outcome = { text: "", usage: { note: "a".repeat(60_000_000) }, error: { text: "no" } };
+  const adapter = standInAdapter({ record }, { read: () => outcome });
+  const { usage, failure } = await ask({ adapter, question: "a" });
+  assert.equal(failure.code, "other");
+  assert.equal(usage, null);
+});
+
 test("an answer of more than 64 MB stops the agent", async (t) => {
   const { record, starts } = testFolder(t);
   const adapter = standInAdapter({ record, outputBytes: 64 * 1024 * 1024 + 1, hang: true });
@@ -405,7 +422,7 @@ test("the check of a large answer has a limit of time, and a right one passes", 
   const { record } = testFolder(t);
   const items = { type: "integer" };
   const list = { ...schema, properties: { good: { type: "array", items } } };
-  const text = JSON.stringify({ good: Array(1_000_001).fill(0) });
+  const text = JSON.stringify({ good: Array.from({ length: 1_000_001 }, (_, index) => index) });
   const adapter = standInAdapter({ record }, { read: () => ({ text }) });
   const right = await ask({ adapter, question: "Q", schema: list });
   assert.equal(right.ok, true);

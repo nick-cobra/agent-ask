@@ -34,6 +34,16 @@ test("without the process table, the agent and its process group are still ended
   }
 });
 
+test("a process table that cannot even start does not end the test process", async (t) => {
+  withoutTable(t, () => {
+    throw Object.assign(new Error("not permitted"), { code: "EPERM" });
+  });
+  const { ask } = await import("../src/index.mjs");
+  const { record } = testFolder(t);
+  const result = await ask({ adapter: standInAdapter({ record, output: "a" }), question: "Q" });
+  assert.equal(result.ok, true);
+});
+
 test("a process table that never comes does not delay the end", async (t) => {
   withoutTable(t, () => {});
   const { ask } = await import("../src/index.mjs");
@@ -129,4 +139,14 @@ test("a member that has ended but is still in the table does not hold the call",
     exists: () => true,
   });
   assert.deepEqual([signals, remaining], [[], []]);
+});
+
+test("the agent is not reported when only a child of its group is left", async (t) => {
+  const table = (pid) => row(pid, 1, pid) + row(999_999, pid, pid);
+  const { remaining } = await runWithTable(t, {
+    during: table,
+    later: table,
+    exists: () => true,
+  });
+  assert.deepEqual(remaining, [999_999]);
 });

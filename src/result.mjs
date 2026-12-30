@@ -33,6 +33,7 @@ export function failure(code, { detail, agentState = "never-started", ...rest } 
 
 const LONG_ENOUGH = 8;
 const MAX_ERROR_LENGTH = 500;
+const MAX_SEARCHED_LENGTH = 1024 * 1024;
 
 // An agent often prints its input as JSON, where some characters look different.
 const formsOf = (text) => [text, JSON.stringify(text).slice(1, -1)];
@@ -44,15 +45,17 @@ function privateTexts({ question, instructions, values }) {
     .flatMap((item) => item.split(/\r?\n/))
     .flatMap((item) => [item, item.trim()])
     .filter((item) => item.length >= LONG_ENOUGH);
-  return [...new Set([...whole, ...lines].filter(Boolean).flatMap(formsOf))];
+  return [...new Set([...whole, ...lines])]
+    .filter(Boolean)
+    .flatMap((item) => formsOf(item).map((form) => ({ form, isShort: item.length < LONG_ENOUGH })));
 }
 
 /** Every place of a private text, also when two of them overlap. */
 function findPrivateText(text, secrets) {
-  return privateTexts(secrets).flatMap((form) => {
+  return privateTexts(secrets).flatMap(({ form, isShort }) => {
     const found = [];
     for (let at = text.indexOf(form); at !== -1; at = text.indexOf(form, at + 1)) {
-      found.push({ from: at, to: at + form.length });
+      found.push({ from: at, to: at + form.length, isShort });
     }
     return found;
   });
@@ -68,10 +71,8 @@ function removePlaces(text, places) {
   return result + text.slice(done);
 }
 
-const isShort = ({ from, to }) => to - from < LONG_ENOUGH;
-
 export function hasPrivateText(text, secrets) {
-  return findPrivateText(text, secrets).length > 0;
+  return privateTexts(secrets).some(({ form }) => text.includes(form));
 }
 
 /**
@@ -83,8 +84,15 @@ export function cleanDetail(text, secrets) {
   const places = findPrivateText(text, secrets);
   return removePlaces(
     text,
-    places.filter((place) => !isShort(place) || isName(place)),
+    places.filter((place) => !place.isShort || isName(place)),
   );
+}
+
+/** Limits the work. A first line that is cut could contain an unknown part of a private text. */
+function lastPart(text) {
+  if (text.length <= MAX_SEARCHED_LENGTH) return text;
+  const part = text.slice(-MAX_SEARCHED_LENGTH);
+  return part.includes("\n") ? part.slice(part.indexOf("\n") + 1) : "";
 }
 
 /**
@@ -93,14 +101,15 @@ export function cleanDetail(text, secrets) {
  * a text that is too short to replace is in that line.
  */
 export function cleanError(text, secrets) {
-  const all = String(text ?? "").trimEnd();
-  const start = all.lastIndexOf("\n") + 1;
+  const all = lastPart(String(text ?? ""));
+  const end = all.trimEnd().length;
+  const start = all.lastIndexOf("\n", end - 1) + 1;
   // A private text with several lines can begin above the last line.
-  const places = findPrivateText(all, secrets).filter(({ to }) => to > start);
-  if (places.some(isShort)) return "";
+  const places = findPrivateText(all, secrets).filter(({ from, to }) => to > start && from < end);
+  if (places.some(({ isShort }) => isShort)) return "";
   const inLine = places.map(({ from, to }) => ({
     from: Math.max(from - start, 0),
     to: to - start,
   }));
-  return removePlaces(all.slice(start), inLine).trim().slice(0, MAX_ERROR_LENGTH);
+  return removePlaces(all.slice(start, end), inLine).trim().slice(0, MAX_ERROR_LENGTH);
 }

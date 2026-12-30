@@ -209,7 +209,6 @@ export function checkValue(schema, value) {
   // The same part can be reached through many branches. It is checked once.
   const results = new Map();
   const visit = (node, item) => {
-    if (typeof item !== "object" || item === null) return check(node, item);
     if (!results.has(node)) results.set(node, new Map());
     const known = results.get(node);
     if (!known.has(item)) known.set(item, check(node, item));
