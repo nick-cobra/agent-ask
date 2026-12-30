@@ -112,7 +112,7 @@ export function cleanDetail(text, secrets) {
 /** Limits the work. A first line that is cut could contain an unknown part of a private text. */
 function lastPart(text) {
   if (text.length <= MAX_SEARCHED_LENGTH) return text;
-  const part = text.slice(-MAX_SEARCHED_LENGTH);
+  const part = text.slice(-(MAX_SEARCHED_LENGTH + 1));
   return part.includes("\n") ? part.slice(part.indexOf("\n") + 1) : "";
 }
 

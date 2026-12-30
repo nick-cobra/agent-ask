@@ -77,7 +77,7 @@ const row = (pid, parent, group, { state = "S", hour = 10 } = {}) =>
   `${pid} ${parent} ${group} ${state} Thu Dec 31 ${hour}:00:00 2026\n`;
 
 /** Runs a short agent with an invented process table. `later` describes it after its end. */
-async function runWithTable(t, { during, later, exists = () => false }) {
+async function runWithTable(t, { during, later, exists = () => false, waitMs = 1_000, delay = 0 }) {
   const { folder, record } = testFolder(t);
   const startFile = join(folder, "start");
   const { kill } = process;
@@ -85,6 +85,7 @@ async function runWithTable(t, { during, later, exists = () => false }) {
   withoutTable(t, (file, args, options, done) => {
     const pid = existsSync(startFile) && Number(readFileSync(startFile, "utf8"));
     if (!pid) return done(null, "");
+    if (isAlive(pid) && delay) return setTimeout(() => done(null, during(pid)), delay);
     const table = isAlive(pid) ? during(pid) : later(pid, looks++);
     done(table === null ? new Error("no ps") : null, table);
   });
@@ -97,7 +98,7 @@ async function runWithTable(t, { during, later, exists = () => false }) {
       if (!exists(pid, signals)) throw Object.assign(new Error("gone"), { code: "ESRCH" });
     });
   const { ask } = await import("../src/index.mjs");
-  const adapter = standInAdapter({ record, startFile, output: "a", waitMs: 1_000 });
+  const adapter = standInAdapter({ record, startFile, output: "a", waitMs });
   const result = await ask({ adapter, question: "Q", onStart });
   t.mock.restoreAll();
   assert.equal(result.ok, true);
@@ -139,6 +140,17 @@ test("a member that has ended but is still in the table does not hold the call",
     exists: () => true,
   });
   assert.deepEqual([signals, remaining], [[], []]);
+});
+
+test("a look that began before the end of the agent still counts", async (t) => {
+  const { signals, remaining } = await runWithTable(t, {
+    // Only this look sees that the child belongs to the agent, and it comes late.
+    during: (pid) => row(pid, 1, pid) + row(999_999, pid, 999_999),
+    later: (pid, looks) => (looks === 0 ? row(999_999, 1, 999_999) : ""),
+    waitMs: 700,
+    delay: 950,
+  });
+  assert.deepEqual([signals, remaining], [[[999_999, "SIGTERM"]], []]);
 });
 
 test("the agent is not reported when only a child of its group is left", async (t) => {

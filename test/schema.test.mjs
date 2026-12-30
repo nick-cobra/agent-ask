@@ -105,6 +105,17 @@ test("a right answer behind definitions that multiply the work is accepted", () 
   assert.equal(checkValue(chain, { a: "x" }), null);
 });
 
+test("the comparison with large values counts as work too", () => {
+  const value = { list: Array.from({ length: 600_000 }, (_, index) => index) };
+  const other = { list: [...value.list.slice(0, -1), "x"] };
+  const branches = [...Array.from({ length: 60 }, () => ({ const: other })), {}];
+  const begin = performance.now();
+  const problem = checkValue(object({ a: { anyOf: branches } }), { a: value });
+  const time = performance.now() - begin;
+  assert.ok(time < 2_500);
+  if (time > 1_100) assert.match(problem, /too much work/);
+});
+
 test("empty texts behind a long chain of definitions count as work too", () => {
   const $defs = { n30: { type: "string" } };
   for (let index = 0; index < 30; index++) $defs[`n${index}`] = { $ref: `#/$defs/n${index + 1}` };

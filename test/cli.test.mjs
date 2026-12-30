@@ -186,6 +186,15 @@ test("a short value that JSON writes in a longer form empties the error line", (
   assert.equal(cleanError("no: \\u0001\\u0002", secrets), "");
 });
 
+test("a complete last line at the limit of the search is kept", () => {
+  const secrets = { question: "Is it there?", instructions: [], values: [] };
+  const line = "the reason";
+  const limit = 1024 * 1024;
+  const text = `earlier\n${line}${" ".repeat(limit - line.length)}`;
+  assert.equal(cleanError(text, secrets), line);
+  assert.equal(cleanError(`${text} `, secrets), "");
+});
+
 test("a private text that is repeated very often is not shown, without a long search", () => {
   const secrets = { question: "aaaaaaaa", instructions: [], values: [] };
   const begin = performance.now();

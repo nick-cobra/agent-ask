@@ -118,17 +118,24 @@ test("a start that fails with an event is a failure, or the end of the call", as
 test("a cancellation or the end of the time while the version is read is not lost", async (t) => {
   const { record, wasStarted } = testFolder(t);
   const now = Date.now.bind(Date);
-  for (const output of ["stand-in 1.0.0", null]) {
+  for (const output of ["stand-in 1.0.0", null, "late"]) {
     for (const code of ["cancelled", "timed-out"]) {
       const control = new AbortController();
       let later = 0;
       t.mock.method(Date, "now", () => now() + later);
       const adapter = standInAdapter({ record });
-      adapter.program.readVersion = () => {
+      const end = () => {
         if (code === "cancelled") control.abort();
         // More than the search for the version may take, and less than the call.
         else later = 25_000;
+      };
+      adapter.program.readVersion = () => {
+        if (output !== "late") end();
         return output;
+      };
+      adapter.program.isSafeVersion = () => {
+        end();
+        return false;
       };
       const { failure } = await ask({ adapter, question: "Q", signal: control.signal });
       t.mock.restoreAll();

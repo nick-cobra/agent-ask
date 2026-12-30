@@ -102,6 +102,8 @@ class Family {
   #living = [];
   // The number of the ended agent belongs to another program now.
   #rootIsOther = false;
+  /** The look that has not ended yet, or null. */
+  looking = null;
 
   constructor(root) {
     this.root = root;
@@ -116,7 +118,12 @@ class Family {
    * table, `unsure` are earlier members whose number is still in use. `hidden` says
    * that the group has a member which the table does not show.
    */
-  async look() {
+  look() {
+    this.looking = this.#look().finally(() => (this.looking = null));
+    return this.looking;
+  }
+
+  async #look() {
     const table = await processTable();
     if (table) this.#living = this.#findIn(table);
     const isShown = table?.some((row) => row.group === this.root);
@@ -150,6 +157,8 @@ class Family {
 /** Ends the whole family. Returns the process numbers that are still there. */
 async function endFamily(family) {
   const begin = Date.now();
+  // It can know a child that has lost its parent since then.
+  await family.looking;
   const asked = new Set();
   const ask = (pid) => {
     if (!asked.has(pid)) send(pid, "SIGTERM");
@@ -197,12 +206,13 @@ function collectEnd(stream, limit) {
     if (stream.isComplete) return;
     total += chunk.length;
     kept = Buffer.concat([kept, chunk]);
-    if (kept.length > 2 * limit) kept = kept.subarray(-limit);
+    if (kept.length > 2 * limit) kept = kept.subarray(-(limit + 1));
   });
   return () => {
     if (total <= limit) return kept.toString("utf8");
     // The first line can be cut, and a part of a private text would not be recognised.
-    const text = kept.subarray(-limit).toString("utf8");
+    // One byte more shows whether the limit is exactly at the start of a line.
+    const text = kept.subarray(-(limit + 1)).toString("utf8");
     return text.includes("\n") ? text.slice(text.indexOf("\n") + 1) : "";
   };
 }
@@ -288,7 +298,8 @@ export async function runProgram({
 
   const family = new Family(child.pid);
   family.look();
-  const watch = setInterval(() => family.look(), LOOK_EVERY_MS);
+  // On a busy computer a look can take longer than the time between two.
+  const watch = setInterval(() => family.looking ?? family.look(), LOOK_EVERY_MS);
   const timer = setTimeout(() => stop("timed-out"), Math.max(0, deadline - Date.now()));
   const cancel = () => stop("cancelled");
   signal?.addEventListener("abort", cancel, { once: true });

@@ -218,6 +218,10 @@ export function checkValue(schema, value) {
   const check = (node, item) => {
     // Asking for the time is slow, so it follows the amount of work.
     work += typeof item === "string" ? 1 + item.length : 1;
+    // The comparison with a large value is much work in one step.
+    if (typeof item === "object" && (has(node, "const") || has(node, "enum"))) {
+      work += WORK_BETWEEN_LOOKS;
+    }
     if (work > WORK_BETWEEN_LOOKS) {
       work = 0;
       isLate ||= performance.now() > end;
@@ -276,7 +280,7 @@ export function checkValue(schema, value) {
   };
   return withinStack(() => {
     const problem = visit(schema, value);
-    if (isLate) return "#: too much work to check";
+    if (isLate || performance.now() > end) return "#: too much work to check";
     return problem && `#${problem.place}: ${problem.text}`;
   });
 }
