@@ -44,6 +44,20 @@ const formsOf = (text) => [text, JSON.stringify(text).slice(1, -1)];
 
 const known = new WeakMap();
 
+/** The text, and what is in it when it is JSON, or JSON inside of JSON, to any depth. */
+function* layersOf(text) {
+  const escape = /\\(?:u([0-9a-f]{4})|(.))/gi;
+  const controls = { b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
+  const read = (_, code, character) =>
+    code ? String.fromCharCode(Number.parseInt(code, 16)) : (controls[character] ?? character);
+  let before;
+  do {
+    yield text;
+    before = text;
+    text = text.replace(escape, read);
+  } while (text !== before);
+}
+
 /** Every private text: the whole texts, and the lines of longer ones. */
 function privateTexts(secrets) {
   if (!known.has(secrets)) known.set(secrets, listPrivateTexts(secrets));
@@ -67,9 +81,10 @@ function listPrivateTexts({ question, instructions, values }) {
  * a question can have very many lines.
  */
 function findPrivateText(text, secrets, { start = 0, limit }) {
+  const texts = privateTexts(secrets);
   const end = performance.now() + limit;
   const found = [];
-  for (const { form, isShort } of privateTexts(secrets)) {
+  for (const { form, isShort } of texts) {
     const first = form.includes("\n") ? Math.max(0, start - form.length + 1) : start;
     let last = null;
     for (let at = text.indexOf(form, first); at !== -1; at = text.indexOf(form, at + 1)) {
@@ -94,8 +109,12 @@ function removePlaces(text, places) {
 
 /** Also true when the search takes too long. */
 export function hasPrivateText(text, secrets) {
+  const texts = privateTexts(secrets);
   const end = performance.now() + MAX_SEARCH_MS;
-  return privateTexts(secrets).some(({ form }) => performance.now() > end || text.includes(form));
+  for (const layer of layersOf(text)) {
+    if (texts.some(({ form }) => performance.now() > end || layer.includes(form))) return true;
+  }
+  return false;
 }
 
 /**
@@ -110,8 +129,9 @@ export function nameHider(secrets) {
   let left = MAX_SEARCH_MS;
   return (name) => {
     if (whole.has(name) || left <= 0) return "[removed]";
+    const texts = privateTexts(secrets);
     const begin = performance.now();
-    const isHidden = privateTexts(secrets).some(
+    const isHidden = texts.some(
       ({ form, isShort }) => (!isShort && name.includes(form)) || performance.now() - begin > left,
     );
     left -= performance.now() - begin;
@@ -146,6 +166,8 @@ export function cleanError(text, secrets) {
     to: to - start,
   }));
   const line = removePlaces(all.slice(start, end), inLine).trim();
+  // Only the usual forms can be replaced. In any other form, the line says nothing.
+  if (line.includes("\\") && hasPrivateText(line, secrets)) return "";
   // Without half of a character that the limit cuts in two.
   return line.slice(0, MAX_ERROR_LENGTH).replace(/[\ud800-\udbff]$/, "");
 }

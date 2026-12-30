@@ -145,7 +145,7 @@ export async function main(args) {
     }
     const { signal } = control;
     const result = await ask(await readCall(values, positionals, { stdin: process.stdin, signal }));
-    if (values.json) console.log(JSON.stringify(result, null, 2));
+    if (values.json) console.log(JSON.stringify(result));
     else if (result.ok) {
       console.log(
         typeof result.answer === "string" ? result.answer : JSON.stringify(result.answer),

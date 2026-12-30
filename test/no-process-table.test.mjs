@@ -34,6 +34,17 @@ test("without the process table, the agent and its process group are still ended
   }
 });
 
+test("without the process table, a group that ignores the first request is ended", async (t) => {
+  withoutTable(t);
+  const { ask } = await import("../src/index.mjs");
+  const { record, starts } = testFolder(t);
+  const adapter = standInAdapter({ record, hang: true, ignoresTheEnd: true });
+  const result = await ask({ adapter, question: "Q", timeoutMs: 1_500 });
+  assert.equal(result.failure.code, "timed-out");
+  assert.deepEqual(result.remainingProcesses, []);
+  assert.equal(isAlive(starts()[0].pid), false);
+});
+
 test("a process table that cannot even start does not end the test process", async (t) => {
   withoutTable(t, () => {
     throw Object.assign(new Error("not permitted"), { code: "EPERM" });

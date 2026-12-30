@@ -41,23 +41,23 @@ An adapter has either `program` or `request`.
 
 `prepare` gets:
 
-| Field                       | Meaning                                                        |
-| --------------------------- | -------------------------------------------------------------- |
-| `question`                  | The complete text, with the instructions.                      |
-| `folders`, `images`         | Real, absolute paths.                                          |
-| `schema`, `model`, `effort` | As given by the caller, or undefined.                          |
-| `keep`                      | False: the agent must not store the conversation.              |
-| `conversation`              | The ID of the conversation to continue, or undefined.          |
-| `privateFolder`             | An empty folder for this call. The core deletes it afterwards. |
-| `callerEnvironment`         | The environment of the caller when the call began.             |
+| Field                       | Meaning                                                         |
+| --------------------------- | --------------------------------------------------------------- |
+| `question`                  | The complete text, with the instructions.                       |
+| `folders`, `images`         | Real, absolute paths.                                           |
+| `schema`, `model`, `effort` | As given by the caller, or undefined. The schema is plain JSON. |
+| `keep`                      | False: the agent must not store the conversation.               |
+| `conversation`              | The ID of the conversation to continue, or undefined.           |
+| `privateFolder`             | A folder for this call only. The core deletes it afterwards.    |
+| `callerEnvironment`         | The environment of the caller when the call began.              |
 
-It returns `args`, and optionally `env` (added to the clean environment), `cwd` (the private folder when missing), `input` (the question when missing) and `conversation` (an ID that the adapter chose before the start, so that it is known also after a timeout). The function must start the agent so that it can read only `folders` and `images`, and cannot change anything, start other programs with more rights, or use the network. **The core cannot do this for an adapter.**
+It returns, or promises, `args`, and optionally `env` (added to the clean environment), `cwd` (the private folder when missing), `input` (the question when missing) and `conversation` (an ID that the adapter chose before the start, so that it is known also after a timeout). The function must start the agent so that it can read only `folders` and `images`, and cannot change anything, start other programs with more rights, or use the network. **The core cannot do this for an adapter.**
 
 Use `callerEnvironment` instead of `process.env` to find the agent's own settings, because the caller can change its environment while the call runs. Do not give the agent more of it than it needs.
 
-When the agent cannot be asked, for example because nobody is signed in, `prepare` returns only `error: { code, text }`. An error that it throws has the same effect, without a code. The agent is then not started. The caller gets this `text` in `agentError`. The core removes private text from it, as from `error.text` below.
+When the agent cannot be asked, for example because nobody is signed in, `prepare` returns only `error: { code, text }`. An error that it throws, or a start that is not valid, has the same effect without a code. The agent is then not started. The caller gets this `text` in `agentError`. The core removes private text from it, as from `error.text` below.
 
-`read` gets `stdout`, `stderr`, `exitCode`, `exitSignal` and `call`. The agent may have failed or been stopped, so the output can be incomplete. It returns:
+`read` gets `stdout`, `stderr`, `exitCode`, `exitSignal` and `call`. The agent may have failed or been stopped, so the output can be incomplete. A stopped agent is first asked to end, and what it still prints then is included. `read` returns, or promises within half a second:
 
 | Field          | Meaning                                              |
 | -------------- | ---------------------------------------------------- |
@@ -67,8 +67,8 @@ When the agent cannot be asked, for example because nobody is signed in, `prepar
 | `usage`        | What the agent says about its use, unchanged.        |
 | `error`        | Only after a failure: `{ code, text }`.              |
 
-`error.code` is `signed-out`, `limit-reached`, `model-not-available` or `conversation-not-found`. Without a code, the failure is `other`. The core takes the last line of `error.text`, removes private text from it and gives it to the caller.
+`error.code` is `signed-out`, `limit-reached`, `model-not-available` or `conversation-not-found`. Without a code, the failure is `other`. An exit code other than 0 is always a failure, also when `read` returns no `error`. The core takes the last line of `error.text`, removes private text from it and gives it to the caller.
 
 ## An agent without a local program
 
-[examples/http-agent.mjs](../examples/http-agent.mjs) is a complete example. The adapter has one function `request(call, signal)` instead of `program`. It gets the same `call` and returns, or promises, the same object as `read`. It must stop when `signal` aborts. The core starts no program, and `agentVersion` is null. `onStart` of the caller runs as soon as `request` was called.
+[examples/http-agent.mjs](../examples/http-agent.mjs) is a complete example. The adapter has one function `request(call, signal)` instead of `program`. It gets the same `call` and returns, or promises, the same object as `read`. It must stop when `signal` aborts. It then has half a second to return what it has, for example the conversation and a part of the text. The core starts no program, and `agentVersion` is null. `onStart` of the caller runs as soon as `request` was called.

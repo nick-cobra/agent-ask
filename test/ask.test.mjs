@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { ask, failureCodes } from "../src/index.mjs";
-import { isAlive, standInAdapter, testFolder } from "../test-support/stand-in.mjs";
+import { isAlive, standInAdapter, testFolder, until } from "../test-support/stand-in.mjs";
 
 const EIGHT_MB = 8 * 1024 * 1024;
 const schema = {
@@ -371,6 +371,147 @@ test("an adapter gets the environment from the beginning of the call", async (t)
   assert.deepEqual(seen.sort(), ["one", "two"]);
 });
 
+test("a wrong start from an adapter is a failure, and nothing is started", async (t) => {
+  const { record, wasStarted } = testFolder(t);
+  const supports = { effort: false };
+  const { args } = standInAdapter({ record }).program.prepare({ folders: [] });
+  const wrong = [undefined, "start", { args, input: { json: 1 } }, { args, input: 7 }, { args: 1 }];
+  for (const start of wrong) {
+    const adapter = standInAdapter({ record }, { supports, prepare: () => start });
+    const { failure } = await ask({ adapter, question: "Q" });
+    assert.deepEqual([failure.code, failure.agentState], ["other", "never-started"]);
+  }
+  assert.equal(wasStarted(), false);
+});
+
+test("a missing working folder is not a missing program", async (t) => {
+  const { folder, record } = testFolder(t);
+  const prepare = () => ({ args: [], cwd: join(folder, "missing") });
+  const { failure } = await ask({
+    adapter: standInAdapter({ record }, { prepare }),
+    question: "Q",
+  });
+  assert.equal(failure.code, "other");
+  assert.match(failure.message, /could not be started/);
+});
+
+test("the adapter decides about the folder, the input and the later reading", async (t) => {
+  const { folder, record, starts } = testFolder(t);
+  const { prepare } = standInAdapter({ record, output: '{"good":true}' }).program;
+  const code = "process.kill(process.pid, 'SIGKILL')";
+  let call;
+  const start = async (given) => {
+    call = given;
+    return { ...prepare(given), cwd: folder, input: Buffer.from("from the adapter") };
+  };
+  const schemaWithMore = { ...schema, title: undefined };
+  const adapter = standInAdapter({ record }, { prepare: start });
+  const { answer } = await ask({ adapter, question: "Q", schema: schemaWithMore });
+  assert.deepEqual(answer, { good: true });
+  assert.deepEqual(
+    [starts()[0].cwd, starts()[0].question],
+    [realpathSync(folder), "from the adapter"],
+  );
+  // The adapter gets what JSON makes of the schema.
+  assert.equal("title" in call.schema, false);
+
+  let run;
+  const read = (given) => ((run = given), {});
+  const killed = standInAdapter({ record }, { prepare: () => ({ args: ["-e", code] }), read });
+  assert.equal((await ask({ adapter: killed, question: "Q" })).failure.code, "other");
+  assert.deepEqual([run.exitCode, run.exitSignal], [null, "SIGKILL"]);
+});
+
+test("a temporary folder that cannot be created is a failure", async (t) => {
+  const { folder, record, wasStarted } = testFolder(t);
+  const { TMPDIR } = process.env;
+  t.after(() => (TMPDIR === undefined ? delete process.env.TMPDIR : (process.env.TMPDIR = TMPDIR)));
+  process.env.TMPDIR = join(folder, "missing");
+  const { failure } = await ask({ adapter: standInAdapter({ record }), question: "Q" });
+  assert.equal(failure.code, "other");
+  assert.match(failure.message, /temporary folder .*ENOENT/);
+  assert.equal(wasStarted(), false);
+});
+
+test("the private folder is gone also when the call throws", async (t) => {
+  const { record } = testFolder(t);
+  let folder;
+  const mistake = new Error("a mistake of the caller");
+  const onStart = () => {
+    folder = starts.privateFolder;
+    assert.ok(existsSync(folder));
+    throw mistake;
+  };
+  const starts = {};
+  const { prepare } = standInAdapter({ record }).program;
+  const remember = (call) => ((starts.privateFolder = call.privateFolder), prepare(call));
+  const adapter = standInAdapter({ record, hang: true }, { prepare: remember });
+  await assert.rejects(ask({ adapter, question: "Q", onStart }), mistake);
+  assert.equal(existsSync(folder), false);
+});
+
+describe(
+  "what an agent still prints when it is asked to end is kept",
+  { concurrency: true },
+  () => {
+    for (const code of ["timed-out", "cancelled"]) {
+      test(code, async (t) => {
+        const { record, starts } = testFolder(t);
+        const lastWords = "conversation c-7\npartial text";
+        const adapter = standInAdapter({ record, lastWords, hang: true });
+        const control = new AbortController();
+        const more = code === "cancelled" ? { signal: control.signal } : { timeoutMs: 2_000 };
+        const pending = ask({ adapter, question: "Q", keep: true, ...more });
+        await until(() => starts().length > 0);
+        control.abort();
+        const { failure, conversation } = await pending;
+        assert.deepEqual([failure.code, failure.uncheckedText], [code, "partial text"]);
+        assert.equal(conversation, "c-7");
+      });
+    }
+  },
+);
+
+test("private text inside of JSON is removed at any depth", async (t) => {
+  const { record } = testFolder(t);
+  const question = 'say "hello" to\n\teveryone \\ here';
+  let nested = question;
+  for (let depth = 0; depth < 4; depth++) {
+    nested = JSON.stringify({ prompt: nested });
+    const outcome = { usage: { request: nested }, conversation: nested, model: nested };
+    const read = () => ({ ...outcome, error: { text: `refused: ${nested}` } });
+    const adapter = standInAdapter({ record }, { read });
+    const result = await ask({ adapter, question, keep: true });
+    assert.deepEqual([result.usage, result.conversation], [null, null]);
+    assert.equal(result.answeredModel, "not reported");
+    assert.equal(result.failure.agentError.includes("hello"), false);
+    if (depth === 0) assert.equal(result.failure.agentError, 'refused: {"prompt":"[removed]"}');
+  }
+  // Other text with such characters stays.
+  const usage = { path: "C:\\new", note: 'a "word"' };
+  const read = () => ({ usage, error: { text: 'no "word" in C:\\new' } });
+  const other = await ask({ adapter: standInAdapter({ record }, { read }), question });
+  assert.deepEqual([other.usage, other.failure.agentError], [usage, 'no "word" in C:\\new']);
+});
+
+test("a failed continued call names the conversation that the caller gave", async (t) => {
+  const { record } = testFolder(t);
+  for (const conversation of [undefined, ""]) {
+    const read = () => ({ conversation, error: { text: "no" } });
+    const adapter = standInAdapter({ record }, { read });
+    const result = await ask({ adapter, question: "c-1", conversation: "c-1" });
+    assert.equal(result.conversation, "c-1");
+  }
+});
+
+test("the limit of the kept text cuts no character in two", async (t) => {
+  const { record } = testFolder(t);
+  const read = () => ({ text: `\ufeff${"é".repeat(EIGHT_MB / 2)}` });
+  const { failure } = await ask({ adapter: standInAdapter({ record }, { read }), question: "Q" });
+  assert.equal(failure.code, "answer-too-large");
+  assert.equal(failure.uncheckedText, `\ufeff${"é".repeat(EIGHT_MB / 2 - 2)}`);
+});
+
 test("the text of an early refusal is cleaned too", async (t) => {
   const { record } = testFolder(t);
   const prepare = ({ question }) => ({ error: { text: `cannot ask: ${question.trim()}` } });
@@ -464,6 +605,15 @@ test("a question with very many lines does not delay the result of a failure", a
   assert.equal(failure.agentError, "no: [removed]");
 });
 
+test("the list of the private texts does not use the time of the search", async (t) => {
+  const { record } = testFolder(t);
+  const lines = Array.from({ length: 300_000 }, (_, index) => `line ${index} of a long change`);
+  const read = () => ({ error: { text: "the reason" } });
+  const adapter = standInAdapter({ record }, { read });
+  const { failure } = await ask({ adapter, question: lines.join("\n") });
+  assert.equal(failure.agentError, "the reason");
+});
+
 test("a long error output counts as output too", async (t) => {
   const { record } = testFolder(t);
   const adapter = standInAdapter({ record, output: "a", errorBytes: 65 * 1024 * 1024 });
@@ -524,9 +674,11 @@ test("over HTTP, onStart runs after the request began, and its error ends the re
   const { supports } = standInAdapter({});
   const steps = [];
   const mistake = new Error("a mistake of the caller");
-  const request = (call, signal) => {
+  const request = async (call, signal) => {
     steps.push("request");
-    return new Promise(() => signal.addEventListener("abort", () => steps.push("aborted")));
+    await new Promise((resolve) => signal.addEventListener("abort", resolve));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    steps.push("ended");
   };
   const onStart = () => {
     steps.push("onStart");
@@ -534,7 +686,7 @@ test("over HTTP, onStart runs after the request began, and its error ends the re
   };
   const pending = ask({ adapter: { name: "a", supports, request }, question: "Q", onStart });
   await assert.rejects(pending, mistake);
-  assert.deepEqual(steps, ["request", "onStart", "aborted"]);
+  assert.deepEqual(steps, ["request", "onStart", "ended"]);
 });
 
 test("over HTTP, a stopped adapter can still report its conversation", async () => {
@@ -639,6 +791,30 @@ test("a usage that JSON cannot print is left out", async (t) => {
   const result = await ask({ adapter: standInAdapter({ record }, { read }), question: "Q" });
   assert.equal(result.ok, true);
   assert.equal(result.usage, null);
+  for (const value of [() => {}, Symbol("a"), { toJSON() {} }, 5n]) {
+    const outcome = () => ({ usage: value, conversation: value, error: { text: "no" } });
+    const local = standInAdapter({ record }, { read: outcome });
+    const remote = { name: "a", supports: local.supports, request: outcome };
+    for (const adapter of [local, remote]) {
+      const {
+        usage: shown,
+        conversation,
+        failure,
+      } = await ask({ adapter, question: "Q", keep: true });
+      assert.deepEqual([shown, conversation, failure.agentError], [null, null, "no"]);
+    }
+  }
+});
+
+test("an outcome over HTTP that cannot be read is a failure", async () => {
+  const outcome = {
+    get text() {
+      throw new Error("no text");
+    },
+  };
+  const adapter = { name: "a", supports: standInAdapter({}).supports, request: () => outcome };
+  const { failure } = await ask({ adapter, question: "Q" });
+  assert.deepEqual([failure.code, failure.agentError], ["other", "no text"]);
 });
 
 test("an empty model name counts as not reported", async (t) => {
@@ -775,6 +951,18 @@ test("a version that the adapter cannot read is refused", async (t) => {
     question: "Q",
   });
   assert.equal(failure.code, "version-not-supported");
+  // Only a text is a version, and the failure of a promise does not end the program.
+  const fails = async () => {
+    throw new Error("later");
+  };
+  for (const readWrong of [() => ["1.0.0"], () => ({ version: "1.0.0" }), fails]) {
+    const adapter = standInAdapter(
+      { record },
+      { readVersion: readWrong, isSafeVersion: () => true },
+    );
+    const result = await ask({ adapter, question: "Q" });
+    assert.deepEqual([result.failure?.code, result.agentVersion], ["version-not-supported", null]);
+  }
 });
 
 test("a wrong use throws a TypeError and starts nothing", async (t) => {
@@ -804,5 +992,7 @@ test("a wrong use throws a TypeError and starts nothing", async (t) => {
   // The administrator can read every file, so this case needs another user.
   if (process.getuid() !== 0) wrong.push({ adapter, question: "Q", instructions: [locked] });
   for (const options of wrong) await assert.rejects(ask(options), TypeError);
+  // This name belongs to every object.
+  await assert.rejects(ask({ adapter, question: "Q", passEnv: ["toString"] }), /is not set/);
   assert.equal(wasStarted(), false);
 });

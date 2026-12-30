@@ -119,12 +119,39 @@ test("a schema that is nested too deeply is refused, also in a definition", () =
 test("the comparison with large values counts as work too", () => {
   const value = { list: Array.from({ length: 600_000 }, (_, index) => index) };
   const other = { list: [...value.list.slice(0, -1), "x"] };
-  const branches = [...Array.from({ length: 60 }, () => ({ const: other })), {}];
-  const begin = performance.now();
-  const problem = checkValue(object({ a: { anyOf: branches } }), { a: value });
-  const time = performance.now() - begin;
-  assert.ok(time < 2_500);
-  if (time > 1_100) assert.match(problem, /too much work/);
+  const large = Object.fromEntries(value.list.map((name) => [`name${name}`, 0]));
+  const numbers = Array.from({ length: 200_000 }, (_, index) => index);
+  const many = (create) => [...Array.from({ length: 2_000 }, (_, index) => create(index)), {}];
+  const cases = {
+    const: [{ anyOf: many(() => ({ const: other })) }, value],
+    "enum of small objects": [{ enum: many((index) => ({ [`x${index}`]: 1 })) }, large],
+    "anyOf with objects": [{ anyOf: many((index) => object({ [`name${index}`]: {} })) }, large],
+    "enum of numbers": [{ type: "array", items: { enum: numbers } }, numbers.map(() => 199_999)],
+  };
+  for (const [name, [node, a]] of Object.entries(cases)) {
+    const begin = performance.now();
+    assert.match(checkValue(object({ a: node }), { a }), /too much work/, name);
+    assert.ok(performance.now() - begin < 2_500, name);
+  }
+});
+
+test("a text that is too long for its pattern is refused with its place", () => {
+  const long = { a: "ab".repeat(4_000_000) };
+  const problem = checkValue(object({ a: { type: "string", pattern: "^(a|b)*$" } }), long);
+  assert.equal(problem, '#/a: too long to compare with "pattern"');
+});
+
+test("a character counts as one, and an extra property makes a value different", () => {
+  const emoji = object({ a: { type: "string", minLength: 2, maxLength: 2, pattern: "^..$" } });
+  assert.equal(checkValue(emoji, { a: "😀😀" }), null);
+  assert.match(checkValue(emoji, { a: "😀" }), /shorter/);
+  for (const node of [{ const: { b: 1 } }, { enum: [{ b: 1 }] }]) {
+    assert.equal(checkValue(object({ a: node }), { a: { b: 1 } }), null);
+    for (const a of [{ b: 1, c: 1 }, {}, { c: 1 }, [1], null]) {
+      assert.match(checkValue(object({ a: node }), { a }), /#\/a/);
+    }
+  }
+  assert.match(checkValue(object({ a: { const: [1] } }), { a: [1, 2] }), /#\/a/);
 });
 
 test("empty texts behind a long chain of definitions count as work too", () => {
@@ -247,6 +274,16 @@ describe("a schema outside the accepted part is refused with its place", () => {
     "no list in required": [object({}, { required: null }), /"required" must be a list/],
     "a wrong required": [object({}, { required: "a" }), /"required" must be a list/],
     "no schema": [null, /not a JSON object/],
+    "an empty enum": [object({ a: { enum: [] } }), /a: "enum"/],
+    "an empty anyOf": [object({ a: { anyOf: [] } }), /a: "anyOf"/],
+    "a limit that is no number": [object({ a: { type: "number", minimum: "1" } }), /a: "minimum"/],
+    "a title that is no text": [object({ a: { title: 1 } }), /a: "title"/],
+    "a description that is no text": [object({ a: { description: 1 } }), /a: "description"/],
+    "a pattern that is no text": [object({ a: { type: "string", pattern: 1 } }), /a: "pattern"/],
+    "an object without properties": [
+      object({ a: { type: "object", required: [], additionalProperties: false } }),
+      /a: .*"properties"/,
+    ],
   };
   for (const [name, [schema, message]] of Object.entries(cases)) {
     test(name, async (t) => {
@@ -269,7 +306,7 @@ test("a short private text is hidden only where it is a whole name", async () =>
   for (const [name, message] of Object.entries(messages)) {
     const { failure } = await ask({
       adapter: standInAdapter({}),
-      question: name.includes("😀") ? "😀😀😀😀" : "pin",
+      question: name.includes("😀") ? "😀😀😀😀" : " pin ",
       schema: object({ [name]: false }),
     });
     assert.equal(failure.code, "schema-not-supported");
@@ -318,7 +355,7 @@ test("a very long question does not hide why an answer was refused", async (t) =
     schema: object({ score: { type: "integer" } }),
   });
   assert.equal(failure.code, "schema-mismatch");
-  assert.match(failure.message, /(#\/score|\[removed\]): wrong type/);
+  assert.match(failure.message, /#\/score: wrong type/);
 });
 
 test("a very long chain of definitions is checked quickly", () => {
@@ -348,7 +385,10 @@ test("only the JSON of a schema counts, up to 1 MB", async () => {
   Object.defineProperty(hidden.properties, "score", { value: { type: "integer" } });
   const circle = object({});
   circle.properties.self = circle;
+  let deep = {};
+  for (let depth = 0; depth < 20_000; depth++) deep = { anyOf: [deep] };
   const cases = [
+    [object({ a: deep }), /nested too deeply/],
     [hidden, /unknown property "score"/],
     [circle, /not a JSON object/],
     [object({ a: { const: JSON.parse("1e400") } }), /number that is too large/],

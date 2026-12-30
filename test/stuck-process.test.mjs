@@ -1,9 +1,15 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { ask } from "../src/index.mjs";
 import { isAlive, standInAdapter, testFolder } from "../test-support/stand-in.mjs";
 
-// This test has a file of its own, because it changes process.kill for the whole
+// These tests have a file of their own, because they change process.kill for the whole
 // test process. The agent then behaves like a program that the system cannot end.
 test("a process that cannot be ended is reported in time", async (t) => {
   const { record, starts } = testFolder(t);
@@ -24,4 +30,77 @@ test("a process that cannot be ended is reported in time", async (t) => {
   assert.deepEqual(result.remainingProcesses, [pid]);
   assert.equal(sent[0], "SIGTERM");
   assert.ok(sent.includes("SIGKILL"));
+});
+
+// The version of the agent, and a child in its group that stays.
+const versionWithChild = (childFile) => `
+  const child = require("node:child_process").spawn("/bin/sleep", ["60"], { stdio: "ignore" });
+  require("node:fs").writeFileSync(${JSON.stringify(childFile)}, String(child.pid));
+  child.unref();
+  console.log("stand-in 1.0.0");`;
+
+test("a process of the search for the version is reported in every result", async (t) => {
+  // A look at a process still works.
+  const { kill } = process;
+  t.mock.method(process, "kill", (pid, name) => name || kill.call(process, pid, 0));
+  const refusal = { error: { text: "no" } };
+  const cases = {
+    answer: [{}, null],
+    "early refusal": [{ prepare: () => refusal }, "other"],
+    "unknown version": [{ isSafeVersion: () => false }, "version-not-supported"],
+  };
+  const check = async ([program, code], index) => {
+    const { folder, record } = testFolder(t);
+    const childFile = join(folder, "child");
+    const versionArguments = ["-e", versionWithChild(childFile)];
+    const adapter = standInAdapter({ record, output: "a" }, { versionArguments, ...program });
+    const { failure, remainingProcesses } = await ask({ adapter, question: `Q${index}` });
+    const child = Number(readFileSync(childFile, "utf8"));
+    return { code, failure, remainingProcesses, child };
+  };
+  const results = await Promise.all(Object.values(cases).map(check));
+  t.mock.restoreAll();
+  for (const { child } of results) process.kill(child, "SIGKILL");
+  for (const { code, failure, remainingProcesses, child } of results) {
+    assert.equal(failure?.code ?? null, code);
+    assert.deepEqual(remainingProcesses, [child]);
+  }
+});
+
+test("the command names a process that could not be ended", async (t) => {
+  const { folder, record } = testFolder(t);
+  const childFile = join(folder, "child");
+  const helper = new URL("../test-support/stand-in.mjs", import.meta.url).href;
+  const scenario = { record, output: "a", groupChild: true, childFile };
+  const adapter = join(folder, "adapter.mjs");
+  writeFileSync(
+    adapter,
+    `import { standInAdapter } from ${JSON.stringify(helper)};
+const { kill } = process;
+process.kill = (pid, name) => name || kill.call(process, pid, 0);
+export default standInAdapter(${JSON.stringify(scenario)});\n`,
+  );
+  const command = fileURLToPath(new URL("../bin/agent-ask.mjs", import.meta.url));
+  const run = spawn(command, ["--adapter", adapter, "Q"], { stdio: ["ignore", "ignore", "pipe"] });
+  let stderr = "";
+  run.stderr.on("data", (data) => (stderr += data));
+  await new Promise((resolve) => run.once("close", resolve));
+  const child = readFileSync(childFile, "utf8");
+  process.kill(Number(child), "SIGKILL");
+  assert.equal(stderr, `These processes could not be ended: ${child}\n`);
+});
+
+test("a deletion that never ends does not hold the call", async (t) => {
+  const { record } = testFolder(t);
+  const { rm } = fsPromises;
+  t.mock.method(fsPromises, "rm", () => new Promise(() => {}));
+  syncBuiltinESMExports();
+  const adapter = standInAdapter({ record, output: "a" });
+  const begin = Date.now();
+  const { ok, remainingFolder } = await ask({ adapter, question: "Q" });
+  assert.ok(Date.now() - begin < 5_000);
+  t.mock.restoreAll();
+  syncBuiltinESMExports();
+  await rm(remainingFolder, { recursive: true });
+  assert.equal(ok, true);
 });

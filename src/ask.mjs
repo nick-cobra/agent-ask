@@ -93,7 +93,8 @@ function readOptions(options) {
     throw new WrongUse("timeoutMs must be a number of milliseconds above 0");
   }
   for (const name of passEnv) {
-    if (process.env[name] === undefined) {
+    // A name such as "toString" belongs to every object.
+    if (typeof process.env[name] !== "string") {
       throw new WrongUse(`the variable "${name}" from passEnv is not set`);
     }
   }
@@ -200,7 +201,10 @@ async function findAgent(program, { environment, cwd, signal, deadline }) {
 
 function readVersion(program, output) {
   try {
-    return program.readVersion(output);
+    const version = program.readVersion(output);
+    // As below: the failure of a promise must not end the program.
+    Promise.resolve(version).catch(() => {});
+    return typeof version === "string" ? version : null;
   } catch {
     // The output is not what the adapter knows.
     return null;
@@ -244,11 +248,23 @@ async function withinCall(promise, { deadline, signal }) {
 /** The result must also work as JSON. */
 function isPrintable(value) {
   try {
-    JSON.stringify(value, null, 2);
-    return true;
+    // As deep as in the result. JSON makes null of what it cannot represent there.
+    return JSON.stringify([[value]]) !== "[[null]]";
   } catch {
     return false;
   }
+}
+
+/** A number such as 1e400 becomes Infinity, which JSON cannot represent. */
+function hasInfinity(answer) {
+  const left = [answer];
+  while (left.length > 0) {
+    const value = left.pop();
+    if (typeof value === "number" && !Number.isFinite(value)) return true;
+    if (typeof value === "object" && value)
+      for (const item of Object.values(value)) left.push(item);
+  }
+  return false;
 }
 
 /** Accepts only what the contract allows, because this comes from outside the library. */
@@ -258,7 +274,7 @@ function checkOutcome(outcome) {
   const checked = {
     text: text(outcome?.text) ?? "",
     model: text(outcome?.model) || undefined,
-    conversation: text(outcome?.conversation),
+    conversation: text(outcome?.conversation) || undefined,
     usage: isPrintable(usage) ? usage : undefined,
   };
   const malformed = outcome?.text !== undefined && text(outcome.text) === undefined;
@@ -378,7 +394,12 @@ export async function ask(input) {
     options.schema = schema;
   }
 
-  const privateFolder = await realpath(await mkdtemp(join(tmpdir(), "agent-ask-")));
+  let privateFolder;
+  try {
+    privateFolder = await realpath(await mkdtemp(join(tmpdir(), "agent-ask-")));
+  } catch (error) {
+    return fail("other", { detail: `No temporary folder could be created: ${error.code}.` });
+  }
   const call = {
     question: buildQuestion(instructions, options.question),
     folders,
@@ -446,22 +467,15 @@ function judge({ code, outcome }, { text, cut, options, show }) {
     return text.trim() === "" ? { code: "other", detail: "It gave no answer." } : { answer: text };
   }
   let answer;
-  let finite = true;
   try {
-    // A number such as 1e400 becomes Infinity, which JSON cannot represent. Looking
-    // at every value is slow, so it needs a sign of such a number.
-    const look = (key, value) => {
-      if (typeof value === "number" && !Number.isFinite(value)) finite = false;
-      return value;
-    };
-    answer = JSON.parse(text, /\de\+?\d{2}|(?<!\d)\d{300}/i.test(text) ? look : undefined);
+    answer = JSON.parse(text);
   } catch (error) {
     if (error instanceof RangeError) {
       return { code: "schema-mismatch", detail: "#: nested too deeply" };
     }
     return { code: "schema-mismatch", detail: "It is not JSON." };
   }
-  if (!finite)
+  if (hasInfinity(answer))
     return { code: "schema-mismatch", detail: "It contains a number that is too large." };
   if (!isPrintable(answer)) return { code: "schema-mismatch", detail: "#: nested too deeply" };
   const problem = checkValue(options.schema, answer, show);
@@ -497,9 +511,9 @@ async function askProgram({ program }, call, { environment, deadline, signal, on
   const { version } = found;
 
   const preparing = (async () => {
-    const prepared = await (async () => program.prepare(call))().catch((error) => ({
-      error: { text: textOf(error) },
-    }));
+    const prepared = await (async () => readStart(await program.prepare(call)))().catch(
+      (error) => ({ error: { text: textOf(error) } }),
+    );
     // An update can replace the program after its version was read.
     return { prepared, replaced: (await fileIdentity(found.command)) !== found.identity };
   })();
@@ -538,6 +552,25 @@ async function askProgram({ program }, call, { environment, deadline, signal, on
   };
 }
 
+/** Reads how to start the agent. A wrong input would be noticed only after the start. */
+function readStart(prepared) {
+  if (typeof prepared !== "object" || prepared === null) {
+    throw new Error("The adapter did not say how to start the agent");
+  }
+  const { args, env, cwd, input, conversation, error } = prepared;
+  if (input !== undefined && typeof input !== "string" && !(input instanceof Uint8Array)) {
+    throw new Error("The adapter gave an input that is not a text");
+  }
+  return {
+    args,
+    env,
+    cwd,
+    input,
+    conversation: checkOutcome({ conversation }).conversation,
+    error,
+  };
+}
+
 /** What was thrown can be anything, also something that has no text. */
 function textOf(error) {
   try {
@@ -564,20 +597,21 @@ async function askRemote(adapter, call, { deadline, signal, onStart }) {
   const cancel = () => stop("cancelled");
   signal?.addEventListener("abort", cancel, { once: true });
   try {
-    const answer = (async () => adapter.request(call, control.signal))().catch((error) => ({
-      error: { text: textOf(error) },
-    }));
+    const answer = (async () => checkOutcome(await adapter.request(call, control.signal)))().catch(
+      (error) => checkOutcome({ error: { text: textOf(error) } }),
+    );
+    const waitForEnd = () => withinCall(answer, { deadline: performance.now() + READ_TIMEOUT_MS });
     try {
       onStart?.();
     } catch (error) {
       // The request must end before the caller gets its own error back.
       cancel();
+      await waitForEnd();
       throw error;
     }
     await Promise.race([answer, stopped]);
     // An adapter that ends properly after the abort can still report what it has.
-    const last = await withinCall(answer, { deadline: performance.now() + READ_TIMEOUT_MS });
-    const outcome = checkOutcome(last.value);
+    const { value: outcome = checkOutcome() } = await waitForEnd();
     // Busy code can delay the timer, but not the end of the time.
     if (performance.now() >= deadline) stop("timed-out");
     return { agentState: code ? "stopped" : "ended", code, outcome };

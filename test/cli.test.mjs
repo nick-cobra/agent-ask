@@ -99,6 +99,26 @@ test("--json prints the complete result", (t) => {
   assert.equal(failure.uncheckedText, "half");
 });
 
+test("--json prints also an answer that would be too long with indentation", (t) => {
+  const { folder } = testFolder(t);
+  const adapter = join(folder, "adapter.mjs");
+  writeFileSync(
+    adapter,
+    `const list = "[".repeat(100) + Array(2_600_000).fill(1) + "]".repeat(100);
+const supports = { folders: false, images: false, schema: true, conversations: false, effort: false, reportsModel: false };
+export default { name: "long", supports, request: () => ({ text: '{"a":' + list + "}" }) };\n`,
+  );
+  const schema = join(folder, "schema.json");
+  writeFileSync(
+    schema,
+    '{"type":"object","properties":{"a":{}},"required":["a"],"additionalProperties":false}',
+  );
+  const args = ["--adapter", adapter, "--schema", schema, "--json", "Q"];
+  const { status, stdout, stderr } = run(args, { maxBuffer: 64 * 1024 * 1024 });
+  assert.deepEqual([status, stderr], [0, ""]);
+  assert.equal(JSON.parse(stdout).ok, true);
+});
+
 test("a failure goes to the error output", (t) => {
   const { folder, record } = testFolder(t);
   const scenario = { record, output: "half", errorOutput: "[limit-reached] wait\n", exitCode: 1 };
@@ -228,6 +248,8 @@ test("a line that is long only with its indentation is removed too", () => {
     values: [],
   });
   assert.equal(cleaned, "bad: [removed]!");
+  const secrets = { question: "first\n    the second line", instructions: [], values: [] };
+  assert.equal(cleanError("bad: the second line!", secrets), "bad: [removed]!");
 });
 
 test("a signal also ends the command while it waits for the question", async (t) => {

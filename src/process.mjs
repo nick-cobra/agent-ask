@@ -275,6 +275,13 @@ async function start(command, args, options) {
   }
 }
 
+async function isFolder(path) {
+  return stat(path).then(
+    (found) => found.isDirectory(),
+    () => false,
+  );
+}
+
 /**
  * Runs a program until it ends, the time is over, the signal aborts or the
  * output is too large. Everything it started has ended when this returns.
@@ -302,7 +309,8 @@ export async function runProgram({
   if (error) {
     if (signal?.aborted) return { started: false, code: "cancelled", remaining: [] };
     if (performance.now() >= deadline) return { started: false, code: "timed-out", remaining: [] };
-    if (["ENOENT", "EACCES"].includes(error.code)) {
+    // The same codes also come from a wrong folder.
+    if (["ENOENT", "EACCES"].includes(error.code) && (await isFolder(cwd))) {
       return { started: false, code: "not-installed", remaining: [] };
     }
     const detail = `The program could not be started: ${error.code ?? "unknown reason"}.`;
@@ -331,8 +339,8 @@ export async function runProgram({
   if (signal?.aborted) cancel();
   else if (performance.now() >= deadline) stop("timed-out");
   else {
-    child.stdin.end(input);
     try {
+      child.stdin.end(input);
       onStart?.();
     } catch (error) {
       // The agent must end before the caller gets its own error back.
@@ -351,9 +359,14 @@ export async function runProgram({
   stopWatching();
   signal?.removeEventListener("abort", cancel);
 
-  // Before the end of the children, because they can still write something then.
-  await completeOutput([child.stdout, child.stderr], closed);
+  const complete = () => completeOutput([child.stdout, child.stderr], closed);
+  // After an answer, a child can still write something that does not belong to it.
+  if (!stopReason) await complete();
+  // An agent that is asked to end can still write what it has.
+  const completed = ended.then(complete);
   const remaining = await endFamily(family);
+  // The second one is for an agent that could not be ended.
+  await Promise.race([completed, complete()]);
   // After the end of the family nothing can write any more. The short limit is
   // for a process that could not be ended and still holds the output open.
   await Promise.race([closed, wait(250)]);

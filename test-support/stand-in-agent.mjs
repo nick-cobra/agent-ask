@@ -13,6 +13,14 @@ if (process.argv[3] === "--version") {
 writeFileSync(`${scenario.record}.started`, "");
 if (scenario.startFile) writeFileSync(scenario.startFile, String(process.pid));
 
+if (scenario.lastWords) {
+  process.on("SIGTERM", () => {
+    process.stdout.write(scenario.lastWords);
+    process.exit();
+  });
+}
+if (scenario.ignoresTheEnd) process.on("SIGTERM", () => {});
+
 let question = "";
 process.stdin.setEncoding("utf8");
 for await (const chunk of process.stdin) question += chunk;
@@ -38,6 +46,7 @@ if (scenario.lateChild) {
 }
 if (scenario.groupChild) {
   record.child = spawn("/bin/sleep", ["60"], { stdio: "ignore" }).pid;
+  if (scenario.childFile) writeFileSync(scenario.childFile, String(record.child));
 }
 if (scenario.escape) {
   // The middle process starts a child in a group of its own and then ends, so

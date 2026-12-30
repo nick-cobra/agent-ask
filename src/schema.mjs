@@ -65,7 +65,8 @@ export function readSchema(schema) {
   };
   try {
     text = JSON.stringify(schema, look);
-  } catch {
+  } catch (error) {
+    if (error instanceof RangeError) return { problem: "#: nested too deeply" };
     // It contains itself, for example.
   }
   if (text === undefined) return { problem: "the schema is not a JSON object" };
@@ -235,15 +236,26 @@ function typeOf(value) {
   return typeof value;
 }
 
-function same(a, b) {
-  if (typeOf(a) !== typeOf(b)) return false;
+/** `spend` gets the amount of work, and returns true when there is no time left. */
+function same(a, b, spend) {
+  if (spend(typeof a === "string" ? 1 + a.length : 1) || typeOf(a) !== typeOf(b)) return false;
   if (typeof a !== "object" || a === null) return a === b;
-  if (Array.isArray(a) && a.length !== b.length) return false;
-  const keys = Object.keys(a);
-  return (
-    keys.length === Object.keys(b).length &&
-    keys.every((key) => has(b, key) && same(a[key], b[key]))
-  );
+  if (Array.isArray(a)) {
+    return a.length === b.length && a.every((item, index) => same(item, b[index], spend));
+  }
+  const keys = Object.keys(b);
+  if (spend(keys.length) || keys.length !== Object.keys(a).length) return false;
+  return keys.every((key) => has(a, key) && same(a[key], b[key], spend));
+}
+
+/** A text can be too long for a pattern, because the search needs memory for each repetition. */
+function fits(pattern, text) {
+  try {
+    return new RegExp(pattern, "u").test(text);
+  } catch (error) {
+    if (error instanceof RangeError || error instanceof SyntaxError) return null;
+    throw error;
+  }
 }
 
 function countCharacters(text) {
@@ -257,6 +269,15 @@ export function checkValue(schema, value, show = (name) => name) {
   const end = performance.now() + MAX_CHECK_MS;
   let work = 0;
   let isLate = false;
+  // Asking for the time is slow, so it follows the amount of work.
+  const spend = (amount) => {
+    work += amount;
+    if (work > WORK_BETWEEN_LOOKS) {
+      work = 0;
+      isLate ||= performance.now() > end;
+    }
+    return isLate;
+  };
   // Work can only multiply at an "anyOf", so its results are remembered.
   const results = new Map();
   const visit = (node, item) => {
@@ -267,17 +288,7 @@ export function checkValue(schema, value, show = (name) => name) {
     return known.get(item);
   };
   const check = (node, item) => {
-    // Asking for the time is slow, so it follows the amount of work.
-    work += typeof item === "string" ? 1 + item.length : 1;
-    // The comparison with a large value is much work in one step.
-    if (typeof item === "object" && (has(node, "const") || has(node, "enum"))) {
-      work += WORK_BETWEEN_LOOKS;
-    }
-    if (work > WORK_BETWEEN_LOOKS) {
-      work = 0;
-      isLate ||= performance.now() > end;
-    }
-    if (isLate) return wrong("");
+    if (spend(typeof item === "string" ? 1 + item.length : 1)) return wrong("");
     if (has(node, "$ref")) return visit(schema.$defs[REFERENCE.exec(node.$ref)[1]], item);
 
     const type = typeOf(item);
@@ -287,16 +298,18 @@ export function checkValue(schema, value, show = (name) => name) {
       if (!allows(type) && !(Number.isInteger(item) && allows("integer")))
         return wrong("wrong type");
     }
-    if (has(node, "enum") && !node.enum.some((option) => same(option, item))) {
+    if (has(node, "enum") && !node.enum.some((option) => same(option, item, spend))) {
       return wrong('not in "enum"');
     }
-    if (has(node, "const") && !same(node.const, item)) return wrong('not the "const" value');
+    if (has(node, "const") && !same(node.const, item, spend)) return wrong('not the "const" value');
     if (type === "string") {
       const length = has(node, "minLength") || has(node, "maxLength") ? countCharacters(item) : 0;
       if (length < (node.minLength ?? 0)) return wrong('shorter than "minLength"');
       if (length > (node.maxLength ?? Infinity)) return wrong('longer than "maxLength"');
-      if (has(node, "pattern") && !new RegExp(node.pattern, "u").test(item)) {
-        return wrong('does not match "pattern"');
+      if (has(node, "pattern")) {
+        const isRight = fits(node.pattern, item);
+        if (isRight === null) return wrong('too long to compare with "pattern"');
+        if (!isRight) return wrong('does not match "pattern"');
       }
     }
     if (type === "number") {
@@ -316,7 +329,9 @@ export function checkValue(schema, value, show = (name) => name) {
     if (type === "object" && has(node, "properties")) {
       const missing = (node.required ?? []).find((name) => !has(item, name));
       if (missing !== undefined) return wrong(`"${show(missing)}" is missing`);
-      if (Object.keys(item).some((name) => !has(node.properties, name))) {
+      const names = Object.keys(item);
+      if (spend(names.length)) return wrong("");
+      if (names.some((name) => !has(node.properties, name))) {
         return wrong("has a property that the schema does not know");
       }
       for (const [name, child] of Object.entries(node.properties)) {
