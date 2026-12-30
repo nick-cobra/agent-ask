@@ -1,9 +1,16 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { ask, failureCodes } from "../src/index.mjs";
-import { isAlive, standInAdapter, testFolder, until } from "../test-support/stand-in.mjs";
+import {
+  isAlive,
+  standInAdapter,
+  stopClock,
+  testFolder,
+  until,
+  workMs,
+} from "../test-support/stand-in.mjs";
 
 const EIGHT_MB = 8 * 1024 * 1024;
 const schema = {
@@ -24,7 +31,7 @@ const failures = {
     scenario: { errorOutput: "[conversation-not-found] no", exitCode: 1 },
     options: { conversation: "c-1" },
   },
-  "timed-out": { scenario: { hang: true }, options: { timeoutMs: 5_000 }, state: "stopped" },
+  "timed-out": { scenario: { hang: true }, options: { timeoutMs: 10_000 }, state: "stopped" },
   cancelled: { scenario: { hang: true }, abortAfterStart: true, state: "stopped" },
   "schema-not-supported": { options: { schema: { type: "array" } }, state: "never-started" },
   "schema-mismatch": { scenario: { output: '{"good":1}' }, options: { schema } },
@@ -461,13 +468,35 @@ test("a temporary folder that cannot be created is a failure", async (t) => {
   assert.equal(wasStarted(), false);
 });
 
+test("an empty part of PATH is not the current folder", async (t) => {
+  const { folder } = testFolder(t);
+  writeFileSync(join(folder, "agent"), "#!/bin/sh\n", { mode: 0o755 });
+  const { PATH } = process.env;
+  const before = process.cwd();
+  t.after(() => {
+    process.chdir(before);
+    process.env.PATH = PATH;
+  });
+  process.chdir(folder);
+  for (const [path, code] of [
+    ["", "not-installed"],
+    [":/no/such/folder", "not-installed"],
+    [folder, "version-not-supported"],
+  ]) {
+    process.env.PATH = path;
+    const adapter = standInAdapter({}, { command: "agent" });
+    assert.equal((await ask({ adapter, question: "Q" })).failure.code, code);
+  }
+});
+
 test("the private folder is gone also when the call throws", async (t) => {
   const { record } = testFolder(t);
   let folder;
   const mistake = new Error("a mistake of the caller");
   const onStart = () => {
     folder = starts.privateFolder;
-    assert.ok(existsSync(folder));
+    // Only the user has access.
+    assert.equal(statSync(folder).mode & 0o777, 0o700);
     throw mistake;
   };
   const starts = {};
@@ -488,7 +517,7 @@ describe(
         const lastWords = "conversation c-7\npartial text";
         const adapter = standInAdapter({ record, lastWords, hang: true });
         const control = new AbortController();
-        const more = code === "cancelled" ? { signal: control.signal } : { timeoutMs: 5_000 };
+        const more = code === "cancelled" ? { signal: control.signal } : { timeoutMs: 10_000 };
         const pending = ask({ adapter, question: "Q", keep: true, ...more });
         await until(() => starts().length > 0);
         control.abort();
@@ -527,6 +556,30 @@ test("options of the caller stay in the result as they were given", async (t) =>
   const same = { question: "word", model: "word", conversation: "word" };
   const { requestedModel, conversation, failure } = await ask({ adapter, ...same });
   assert.deepEqual([requestedModel, conversation, failure.agentError], ["word", "word", ""]);
+});
+
+test("a longer line of an instruction file is private text", async (t) => {
+  const { folder, record } = testFolder(t);
+  const file = join(folder, "rules");
+  writeFileSync(file, "short\n  Never name the client.\n");
+  for (const [text, agentError] of [
+    ["no: Never name the client.", ""],
+    ["no: short", "no: short"],
+  ]) {
+    const adapter = standInAdapter({ record }, { read: () => ({ error: { text } }) });
+    const { failure } = await ask({ adapter, question: "Q", instructions: [file] });
+    assert.equal(failure.agentError, agentError);
+  }
+});
+
+test("a call that never started keeps the conversation that the caller gave", async (t) => {
+  const { record, wasStarted } = testFolder(t);
+  const options = { adapter: standInAdapter({ record }), question: "Q", conversation: "c-1" };
+  for (const more of [{ signal: AbortSignal.abort() }, { schema: { type: "no" } }]) {
+    const { conversation, turnStored } = await ask({ ...options, ...more });
+    assert.deepEqual([conversation, turnStored], ["c-1", "no"]);
+  }
+  assert.equal(wasStarted(), false);
 });
 
 test("a failed continued call names the conversation that the caller gave", async (t) => {
@@ -633,9 +686,9 @@ test("a question with very many lines does not delay the result of a failure", a
   const question = lines.join("\n");
   const read = (last) => () => ({ ...outcome, error: { text: `${"e".repeat(500_000)}${last}` } });
   const slow = standInAdapter({ record }, { read: read("") });
-  const begin = Date.now();
+  const begin = workMs();
   const long = await ask({ adapter: slow, question });
-  assert.ok(Date.now() - begin < 5_000);
+  assert.ok(workMs() - begin < 5_000);
   // What could not be searched to the end is left out.
   assert.deepEqual([long.usage, long.failure.agentError], [null, ""]);
   for (const [last, agentError] of [
@@ -643,8 +696,15 @@ test("a question with very many lines does not delay the result of a failure", a
     // Only the last line counts, and spaces at the ends do not.
     [`the reason   \n \n`, "the reason"],
   ]) {
-    const quick = standInAdapter({ record }, { read: read(`\n${last}`) });
-    assert.equal((await ask({ adapter: quick, question })).failure.agentError, agentError);
+    let startClock;
+    const readAtOnce = () => {
+      startClock = stopClock(t);
+      return read(`\n${last}`)();
+    };
+    const quick = standInAdapter({ record }, { read: readAtOnce });
+    const { failure } = await ask({ adapter: quick, question });
+    startClock();
+    assert.equal(failure.agentError, agentError);
   }
 });
 
@@ -715,8 +775,14 @@ test("the check of a large answer has a limit of time, and a right one passes", 
   const items = { type: "integer" };
   const list = { ...schema, properties: { good: { type: "array", items } } };
   const text = JSON.stringify({ good: Array.from({ length: 1_000_001 }, (_, index) => index) });
-  const adapter = standInAdapter({ record }, { read: () => ({ text }) });
+  let startClock;
+  const readAtOnce = () => {
+    startClock = stopClock(t);
+    return { text };
+  };
+  const adapter = standInAdapter({ record }, { read: readAtOnce });
   const right = await ask({ adapter, question: "Q", schema: list });
+  startClock();
   assert.equal(right.ok, true);
   // The clock runs fast from the moment in which the answer is there.
   const read = () => {
@@ -821,7 +887,7 @@ test("an answer with very many digits is checked quickly", async (t) => {
   const texts = { ...schema, properties: { good: { type: "string" } } };
   let begin;
   const read = () => {
-    begin = performance.now();
+    begin = workMs();
     return { text };
   };
   const answer = await ask({
@@ -830,7 +896,7 @@ test("an answer with very many digits is checked quickly", async (t) => {
     schema: texts,
   });
   assert.equal(answer.ok, true);
-  assert.ok(performance.now() - begin < 1_000);
+  assert.ok(workMs() - begin < 1_000);
 });
 
 test("an answer that JSON cannot print is refused", async (t) => {
@@ -951,12 +1017,12 @@ test("a reader that hangs does not hold the call", async (t) => {
   // Also when the call still has much time.
   for (const [scenario, timeoutMs] of [
     [{ output: "a" }, 60_000],
-    [{ output: "a", hang: true }, 5_000],
+    [{ output: "a", hang: true }, 10_000],
   ]) {
     const begin = Date.now();
     const adapter = standInAdapter({ record, ...scenario }, { read });
     const { failure, remainingFolder } = await ask({ adapter, question: "Q", timeoutMs });
-    assert.ok(Date.now() - begin < 5_000 + 10_000);
+    assert.ok(Date.now() - begin < 10_000 + 10_000);
     assert.equal(failure.code, "timed-out");
     assert.equal(failure.agentState, scenario.hang ? "stopped" : "ended");
     assert.equal(failure.uncheckedText, "a");

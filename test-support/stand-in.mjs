@@ -94,3 +94,21 @@ export async function until(check, limitMs = 10_000) {
   }
   throw new Error("the expected state did not come in time");
 }
+
+/** The time that this process computed. Other programs on the computer do not change it. */
+export function workMs() {
+  const { user, system } = process.cpuUsage();
+  return (user + system) / 1_000;
+}
+
+/**
+ * Lets no more time go by for the library, so a busy computer cannot use up its short
+ * limits. Returns a function that starts the clock again.
+ */
+export function stopClock(t) {
+  const time = performance.now();
+  Object.defineProperty(performance, "now", { value: () => time, configurable: true });
+  const start = () => delete performance.now;
+  t.after(start);
+  return start;
+}

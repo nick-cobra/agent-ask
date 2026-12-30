@@ -55,7 +55,7 @@ It returns, or promises, `args`, and optionally `env` (added to the clean enviro
 
 Use `callerEnvironment` instead of `process.env` to find the agent's own settings, because the caller can change its environment while the call runs. Do not give the agent more of it than it needs.
 
-When the agent cannot be asked, for example because nobody is signed in, `prepare` returns only `error: { code, text }`. An error that it throws, or a start that is not valid, has the same effect without a code. The agent is then not started. The caller gets this `text` in `agentError`. The core removes private text from it, as from `error.text` below.
+When the agent cannot be asked, for example because nobody is signed in, `prepare` returns only `error: { code, text }`. An error that it throws, or a start that is not valid, has the same effect without a code. The agent is then not started. The caller gets this `text` in `agentError`. The same rule about private text applies as for `error.text` below.
 
 `read` gets `stdout`, `stderr`, `exitCode`, `exitSignal` and `call`. The agent may have failed or been stopped, so the output can be incomplete. A stopped agent is first asked to end, and what it still prints then is included. `read` returns, or promises within half a second:
 

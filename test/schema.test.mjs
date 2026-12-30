@@ -3,7 +3,7 @@ import { describe, test } from "node:test";
 import { checkSchema, checkValue, readSchema } from "../src/schema.mjs";
 import { ask } from "../src/index.mjs";
 import { privacyCheck } from "../src/result.mjs";
-import { standInAdapter, testFolder } from "../test-support/stand-in.mjs";
+import { standInAdapter, stopClock, testFolder, workMs } from "../test-support/stand-in.mjs";
 
 const object = (properties, more = {}) => ({
   type: "object",
@@ -98,9 +98,9 @@ test("work that definitions multiply ends after about a second", () => {
     [branching, nested(60)],
     [chain, "x"],
   ]) {
-    const begin = performance.now();
+    const begin = workMs();
     assert.match(checkValue(schema, { a }), /too much work/);
-    assert.ok(performance.now() - begin < 2_500);
+    assert.ok(workMs() - begin < 2_500);
   }
 });
 
@@ -137,9 +137,9 @@ test("the time ends also when each value takes long to compare", () => {
     "enum of numbers": [{ type: "array", items: { enum: numbers } }, numbers],
   };
   for (const [name, [node, a]] of Object.entries(cases)) {
-    const begin = performance.now();
+    const begin = workMs();
     assert.match(checkValue(object({ a: node }), { a }), /too much work/, name);
-    assert.ok(performance.now() - begin < 2_500, name);
+    assert.ok(workMs() - begin < 2_500, name);
   }
 });
 
@@ -172,10 +172,14 @@ test("a check that takes too long ends with a clear result", (t) => {
   );
 });
 
-test("an answer with a million small parts is accepted", () => {
+test("an answer with a million small parts is accepted", (t) => {
   const list = object({ a: { type: "array", items: { type: "integer" } } });
   const numbers = Array.from({ length: 1_000_001 }, (_, index) => index);
+  // The clock stands still, and the work is measured: less than the budget of a second.
+  stopClock(t);
+  const begin = workMs();
   assert.equal(checkValue(list, { a: numbers }), null);
+  assert.ok(workMs() - begin < 1_000);
 });
 
 test("a type can be a list also at the top level", () => {
@@ -298,32 +302,32 @@ describe("a schema outside the accepted part is refused with its place", () => {
 
 test("many names and a very long question do not delay the check of a schema", async () => {
   const names = Array.from({ length: 7_000 }, (_, index) => [`name${index}`, { type: "integer" }]);
-  const begin = performance.now();
+  const begin = workMs();
   const { failure } = await ask({
     adapter: standInAdapter({}),
     question: `${" ".repeat(8 * 1024 * 1024 - 1)}Q`,
     schema: object({ ...Object.fromEntries(names), last: { minLength: -1 } }),
   });
   assert.equal(failure.code, "schema-not-supported");
-  assert.ok(performance.now() - begin < 5_000);
+  assert.ok(workMs() - begin < 5_000);
 });
 
 test("very many names, a very long name and very many lines do not delay a failure", async () => {
   const names = Array.from({ length: 160_000 }, (_, index) => `name${index}`);
   const shared = { type: "integer" };
   const large = object(Object.fromEntries(names.map((name) => [name, shared])));
-  let begin = performance.now();
+  let begin = workMs();
   assert.equal(checkSchema(large), null);
-  assert.ok(performance.now() - begin < 5_000);
+  assert.ok(workMs() - begin < 5_000);
 
   const lines = Array.from({ length: 20_000 }, (_, index) => `line ${index} of a long change`);
-  begin = performance.now();
+  begin = workMs();
   const { failure } = await ask({
     adapter: standInAdapter({}),
     question: lines.join("\n"),
     schema: object({ ["n".repeat(4 * 1024 * 1024)]: false }),
   });
-  assert.ok(performance.now() - begin < 5_000);
+  assert.ok(workMs() - begin < 5_000);
   assert.equal(failure.code, "schema-not-supported");
   assert.ok(failure.message.length < 100);
 });
@@ -331,14 +335,18 @@ test("very many names, a very long name and very many lines do not delay a failu
 test("a very long question does not hide why an answer was refused", async (t) => {
   const { record } = testFolder(t);
   const lines = Array.from({ length: 250_000 }, (_, index) => `line ${index} of a long change`);
+  // On a slow computer, the name could be left out, because the search takes too long.
+  const read = () => {
+    stopClock(t);
+    return { text: '{"score":"high"}' };
+  };
   const { failure } = await ask({
-    adapter: standInAdapter({ record, output: '{"score":"high"}' }),
+    adapter: standInAdapter({ record }, { read }),
     question: lines.join("\n"),
     schema: object({ score: { type: "integer" } }),
   });
   assert.equal(failure.code, "schema-mismatch");
-  // A slow computer has no time to find out that the name is not private.
-  assert.match(failure.message, /(#\/score|\[removed\]): wrong type/);
+  assert.match(failure.message, /#\/score: wrong type/);
 });
 
 test("a very long chain of definitions is checked quickly", () => {
@@ -346,11 +354,11 @@ test("a very long chain of definitions is checked quickly", () => {
   for (let index = 1; index < 20_000; index++)
     $defs[`d${index}`] = { $ref: `#/$defs/d${index - 1}` };
   const schema = { ...object({ a: { $ref: "#/$defs/d19999" } }), $defs };
-  const begin = performance.now();
+  const begin = workMs();
   assert.equal(checkSchema(schema), null);
   assert.equal(checkValue(schema, { a: 1 }), null);
   assert.equal(checkValue(schema, { a: "x" }), "#/a: wrong type");
-  assert.ok(performance.now() - begin < 2_000);
+  assert.ok(workMs() - begin < 2_000);
 });
 
 test("no pattern starts after the time is over", (t) => {

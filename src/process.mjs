@@ -18,11 +18,17 @@ const ERROR_OUTPUT_BYTES = 1024 * 1024;
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Finds a program as a shell does. Returns its absolute path, or null. */
+/**
+ * Finds a program in the folders of `path`. An empty part does not mean the current
+ * folder. Returns the absolute path, or null.
+ */
 export async function findProgram(command, path = "") {
   const candidates = command.includes("/")
     ? [resolvePath(command)]
-    : path.split(delimiter).map((folder) => resolvePath(folder, command));
+    : path
+        .split(delimiter)
+        .filter(Boolean)
+        .map((folder) => resolvePath(folder, command));
   for (const candidate of candidates) {
     try {
       await access(candidate, constants.X_OK);
@@ -179,7 +185,11 @@ class Family {
   }
 }
 
-/** Ends the whole family. Returns the process numbers that are still there. */
+/**
+ * Ends the whole family. Returns the process numbers that are still there. The caller can
+ * hold this process at any moment, so no step is left out because of the time: it asks,
+ * then forces, and then looks once more.
+ */
 async function endFamily(family) {
   const begin = performance.now();
   // It can know a child that has lost its parent since then.
@@ -189,24 +199,24 @@ async function endFamily(family) {
     if (!asked.has(pid)) send(pid, "SIGTERM");
     asked.add(pid);
   };
-  let left = [];
-  let isHidden = false;
-  while (performance.now() - begin < GIVE_UP_AFTER_MS) {
+  let hasAsked = false;
+  let hasForced = false;
+  for (;;) {
     const { members, unsure, hidden } = await family.look();
-    isHidden = hidden;
-    left = [...new Set([...(hidden ? [family.root] : []), ...members, ...unsure])];
-    if (left.length === 0) return [];
-    if (performance.now() - begin >= FORCE_AFTER_MS) {
+    const left = [...new Set([...(hidden ? [family.root] : []), ...members, ...unsure])];
+    const time = performance.now() - begin;
+    if (left.length === 0 || (hasForced && time >= GIVE_UP_AFTER_MS)) return left;
+    if (hasAsked && time >= FORCE_AFTER_MS) {
       for (const pid of members) send(pid, "SIGKILL");
       if (family.hasGroup()) send(-family.root, "SIGKILL");
+      hasForced = true;
     } else {
       members.forEach(ask);
       if (hidden) ask(-family.root);
+      hasAsked = true;
     }
     await wait(POLL_MS);
   }
-  // The last signal can have worked after the last look.
-  return left.filter((pid) => (isHidden && pid === family.root ? family.hasGroup() : exists(pid)));
 }
 
 /** Keeps the first `limit` bytes of a stream. */

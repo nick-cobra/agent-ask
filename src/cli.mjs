@@ -20,7 +20,7 @@ A long question can come from the standard input instead.
   --effort LEVEL        the effort; without it the agent decides
   --schema FILE         the answer must match this JSON Schema
   --timeout SECONDS     the time limit, 600 by default
-  --keep                keep the conversation, and print its ID to the error output
+  --keep                keep the conversation; its ID follows an answer on the error output
   --conversation ID     continue a kept conversation
   --pass-env NAME       give the agent this environment variable (repeatable)
   --json                print the complete result as JSON

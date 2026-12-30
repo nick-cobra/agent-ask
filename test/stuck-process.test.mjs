@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import childProcess, { spawn } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { ask } from "../src/index.mjs";
-import { isAlive, standInAdapter, testFolder } from "../test-support/stand-in.mjs";
+import { isAlive, standInAdapter, testFolder, until } from "../test-support/stand-in.mjs";
 
 // These tests have a file of their own, because they change process.kill for the whole
 // test process. The agent then behaves like a program that the system cannot end.
@@ -89,6 +89,50 @@ export default standInAdapter(${JSON.stringify(scenario)});\n`,
   process.kill(Number(child), "SIGKILL");
   assert.equal(stderr, `These processes could not be ended: ${child}\n`);
 });
+
+// The caller can hold its own process, for example with execSync. The clock then jumps.
+for (const [name, scenario, jumpAfter] of [
+  ["before the first request to end", {}, "look"],
+  ["between the request and the force", { ignoresTheEnd: true }, "SIGTERM"],
+]) {
+  test(`a pause of the caller ${name} leaves no process`, async (t) => {
+    const { record, starts } = testFolder(t);
+    const now = performance.now.bind(performance);
+    let pause = 0;
+    t.mock.method(performance, "now", () => now() + pause);
+    const control = new AbortController();
+    const sent = [];
+    const { kill } = process;
+    t.mock.method(process, "kill", (pid, signal) => {
+      if (signal) sent.push(signal);
+      if (signal === jumpAfter) pause = 6_000;
+      return kill.call(process, pid, signal);
+    });
+    const adapter = standInAdapter({ record, hang: true, ...scenario });
+    const answer = ask({ adapter, question: "Q", signal: control.signal });
+    await until(() => starts().length > 0);
+    if (jumpAfter === "look") {
+      const { execFile } = childProcess;
+      await new Promise((resolve) => {
+        t.mock.method(childProcess, "execFile", (...args) => {
+          resolve();
+          return execFile(...args);
+        });
+        syncBuiltinESMExports();
+      });
+      setImmediate(() => (pause = 6_000));
+    }
+    control.abort();
+    const { remainingProcesses } = await answer;
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    const [{ pid }] = starts();
+    const wasAlive = isAlive(pid);
+    if (wasAlive) process.kill(pid, "SIGKILL");
+    assert.deepEqual([wasAlive, remainingProcesses], [false, []]);
+    assert.equal(sent[0], "SIGTERM");
+  });
+}
 
 test("a deletion that never ends does not hold the call", async (t) => {
   const { record } = testFolder(t);

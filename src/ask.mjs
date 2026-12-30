@@ -366,7 +366,7 @@ export async function ask(input) {
     agentVersion: null,
     requestedModel: options.model ?? null,
     answeredModel: "not reported",
-    conversation: null,
+    conversation: options.conversation ?? null,
     turnStored: "no",
     usage: null,
     remainingProcesses: [],
