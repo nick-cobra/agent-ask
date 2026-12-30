@@ -205,7 +205,13 @@ async function endFamily(family) {
     const { members, unsure, hidden } = await family.look();
     const left = [...new Set([...(hidden ? [family.root] : []), ...members, ...unsure])];
     const time = performance.now() - begin;
-    if (left.length === 0 || (hasForced && time >= GIVE_UP_AFTER_MS)) return left;
+    if (left.length === 0) return [];
+    if (hasForced && time >= GIVE_UP_AFTER_MS) {
+      // The table can still show a process that has ended since then, also the agent.
+      return left.filter((pid) =>
+        hidden && pid === family.root ? family.hasGroup() : exists(pid),
+      );
+    }
     if (hasAsked && time >= FORCE_AFTER_MS) {
       for (const pid of members) send(pid, "SIGKILL");
       if (family.hasGroup()) send(-family.root, "SIGKILL");
