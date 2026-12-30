@@ -1,0 +1,303 @@
+import assert from "node:assert/strict";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, test } from "node:test";
+import { ask, failureCodes } from "../src/index.mjs";
+import { standInAdapter, testFolder } from "../test-support/stand-in.mjs";
+
+const EIGHT_MB = 8 * 1024 * 1024;
+const schema = {
+  type: "object",
+  properties: { good: { type: "boolean" } },
+  required: ["good"],
+  additionalProperties: false,
+};
+
+// One case for each failure code. "timed-out" and "cancelled" are also in process.test.mjs.
+const failures = {
+  "not-installed": { program: { command: "/no/such/program" }, state: "never-started" },
+  "version-not-supported": { scenario: { version: "stand-in 2.0.0" }, state: "never-started" },
+  "signed-out": { scenario: { errorOutput: "[signed-out] sign in", exitCode: 1 } },
+  "limit-reached": { scenario: { errorOutput: "[limit-reached] wait", exitCode: 1 } },
+  "model-not-available": { scenario: { errorOutput: "[model-not-available] no", exitCode: 1 } },
+  "conversation-not-found": {
+    scenario: { errorOutput: "[conversation-not-found] no", exitCode: 1 },
+    options: { conversation: "c-1" },
+  },
+  "timed-out": { scenario: { hang: true }, options: { timeoutMs: 1_500 }, state: "stopped" },
+  cancelled: { scenario: { hang: true }, abortAfterStart: true, state: "stopped" },
+  "schema-not-supported": { options: { schema: { type: "array" } }, state: "never-started" },
+  "schema-mismatch": { scenario: { output: '{"good":1}' }, options: { schema } },
+  "answer-too-large": { scenario: { outputBytes: EIGHT_MB + 1 } },
+  "option-not-supported": {
+    program: { supports: { effort: false } },
+    options: { effort: "high" },
+    state: "never-started",
+  },
+  other: { scenario: { errorOutput: "something else", exitCode: 1 } },
+};
+
+test("every failure code has a case", () => {
+  assert.deepEqual(Object.keys(failures).sort(), [...failureCodes].sort());
+});
+
+describe("a failure is a result with its code", { concurrency: true }, () => {
+  for (const [
+    code,
+    { scenario, program, options, state = "ended", abortAfterStart },
+  ] of Object.entries(failures)) {
+    test(code, async (t) => {
+      const { record, starts } = testFolder(t);
+      const control = new AbortController();
+      const result = await ask({
+        adapter: standInAdapter({ record, ...scenario }, program),
+        question: "Is this good?",
+        signal: control.signal,
+        onStart: () => abortAfterStart && control.abort(),
+        ...options,
+      });
+      assert.equal(result.ok, false);
+      assert.equal(result.answer, null);
+      assert.equal(result.failure.code, code);
+      assert.equal(result.failure.agentState, state);
+      assert.match(result.failure.message, /^[A-Z].+\.$/);
+      if (state === "never-started") assert.deepEqual(starts(), []);
+    });
+  }
+});
+
+test("an answer comes with everything that the agent reports", async (t) => {
+  const { record } = testFolder(t);
+  const usage = { tokens: 12 };
+  const adapter = standInAdapter({ record, output: '{"good":true}', model: "m-1", usage });
+  let started = 0;
+  const result = await ask({
+    adapter,
+    question: "Q",
+    model: "m-1",
+    schema,
+    onStart: () => started++,
+  });
+  assert.equal(started, 1);
+  assert.deepEqual(result, {
+    ok: true,
+    answer: { good: true },
+    agent: "stand-in",
+    agentVersion: "1.0.0",
+    requestedModel: "m-1",
+    answeredModel: "m-1",
+    conversation: null,
+    turnStored: "no",
+    usage,
+    remainingProcesses: [],
+    remainingFolder: null,
+    failure: null,
+  });
+});
+
+test("an operating system that is not known to be safe is refused before the search", async (t) => {
+  const { record, starts } = testFolder(t);
+  const adapter = standInAdapter({ record }, { systems: ["other"] });
+  const { failure, agentVersion } = await ask({ adapter, question: "Q" });
+  assert.equal(failure.code, "version-not-supported");
+  assert.equal(agentVersion, null);
+  assert.deepEqual(starts(), []);
+});
+
+test("each option that an adapter does not support is refused before the start", async (t) => {
+  const { folder, record, starts } = testFolder(t);
+  const image = join(folder, "image.png");
+  writeFileSync(image, "");
+  const cases = {
+    folders: { folders: [folder] },
+    images: { images: [image] },
+    schema: { schema },
+    effort: { effort: "low" },
+    conversations: { keep: true },
+  };
+  for (const [ability, options] of Object.entries(cases)) {
+    const adapter = standInAdapter({ record }, { supports: { [ability]: false } });
+    const { failure } = await ask({ adapter, question: "Q", ...options });
+    assert.equal(failure.code, "option-not-supported", ability);
+    assert.ok(failure.message.includes(ability));
+  }
+  assert.deepEqual(starts(), []);
+});
+
+test("the agent gets the instructions in their order and then the question", async (t) => {
+  const { folder, record, starts } = testFolder(t);
+  const [first, second] = ["first", "second"].map((name) => {
+    writeFileSync(join(folder, name), `Text of ${name}.\n`);
+    return join(folder, name);
+  });
+  await ask({
+    adapter: standInAdapter({ record }),
+    question: " Why? ",
+    instructions: [first, second],
+  });
+  assert.equal(
+    starts()[0].question,
+    "# Instructions\n\nText of first.\n\n# Instructions\n\nText of second.\n\n# Question\n\nWhy?\n",
+  );
+});
+
+test("the agent sees only the listed variables and the passed ones", async (t) => {
+  const { record, starts } = testFolder(t);
+  const set = { AGENT_ASK_SECRET: "hidden", AGENT_ASK_PASSED: "passed", LC_ALL: "C" };
+  Object.assign(process.env, set);
+  t.after(() => Object.keys(set).forEach((name) => delete process.env[name]));
+  await ask({ adapter: standInAdapter({ record }), question: "Q", passEnv: ["AGENT_ASK_PASSED"] });
+  const listed = [
+    "HOME",
+    "PATH",
+    "USER",
+    "LOGNAME",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TERM",
+    "TMPDIR",
+  ];
+  const expected = Object.fromEntries(
+    [...listed, "AGENT_ASK_PASSED"]
+      .filter((name) => process.env[name] !== undefined)
+      .map((name) => [name, process.env[name]]),
+  );
+  const { environment } = starts()[0];
+  // macOS adds this one to every program.
+  delete environment.__CF_USER_TEXT_ENCODING;
+  assert.deepEqual(environment, { ...expected, SET_BY_ADAPTER: "yes" });
+});
+
+describe("the model", () => {
+  const cases = [
+    ["the same name", "m-1", "m-1", null],
+    ["a known alias", "short", "full-name-1", null],
+    ["another model", "m-1", "m-2", "model-not-available"],
+    ["not reported", "m-1", undefined, null],
+    ["no request", undefined, "m-2", null],
+  ];
+  for (const [name, requested, reported, code] of cases) {
+    test(name, async (t) => {
+      const { record } = testFolder(t);
+      const adapter = standInAdapter({ record, output: "a", model: reported });
+      const result = await ask({ adapter, question: "Q", model: requested });
+      assert.equal(result.failure?.code ?? null, code);
+      assert.equal(result.requestedModel, requested ?? null);
+      assert.equal(result.answeredModel, reported ?? "not reported");
+    });
+  }
+});
+
+describe("conversations", { concurrency: true }, () => {
+  test("nothing is stored without keep", async (t) => {
+    const { record, starts } = testFolder(t);
+    const adapter = standInAdapter({ record, output: "a", conversation: "c-1" });
+    const result = await ask({ adapter, question: "Q" });
+    assert.ok(starts()[0].arguments.includes("--store-nothing"));
+    assert.equal(result.conversation, null);
+    assert.equal(result.turnStored, "no");
+  });
+
+  test("a kept one is reported, and a continued one gets only its own folders", async (t) => {
+    const { folder, record, starts } = testFolder(t);
+    const [one, two] = ["one", "two"].map((name) => join(realpathSync(folder), name));
+    mkdirSync(one);
+    mkdirSync(two);
+    const adapter = standInAdapter({ record, output: "a", conversation: "c-1" });
+    const kept = await ask({ adapter, question: "Q", folders: [one], keep: true });
+    assert.equal(kept.conversation, "c-1");
+    assert.equal(kept.turnStored, "yes");
+    await ask({ adapter, question: "Q2", folders: [two], conversation: kept.conversation });
+    assert.deepEqual(starts()[1].arguments, ["--folder", two, "--resume", "c-1"]);
+  });
+
+  for (const code of ["timed-out", "cancelled"]) {
+    for (const conversation of ["c-1", undefined]) {
+      test(`after ${code} with ${conversation ? "an" : "no"} ID, the turn is unknown`, async (t) => {
+        const { record, starts } = testFolder(t);
+        const control = new AbortController();
+        const adapter = standInAdapter({ record, hang: true, conversation });
+        const result = await ask({
+          adapter,
+          question: "Q",
+          keep: true,
+          timeoutMs: 2_000,
+          signal: control.signal,
+          onStart: () => code === "cancelled" && setTimeout(() => control.abort(), 1_000),
+        });
+        assert.equal(result.failure.code, code);
+        assert.equal(result.turnStored, "unknown");
+        assert.equal(result.conversation, conversation ?? null);
+        assert.equal(starts().length, 1);
+      });
+    }
+  }
+});
+
+test("text before a failure is kept, up to 8 MB", async (t) => {
+  const { record } = testFolder(t);
+  const short = await ask({
+    adapter: standInAdapter({ record, output: "half an ans", exitCode: 1 }),
+    question: "Q",
+  });
+  assert.equal(short.failure.uncheckedText, "half an ans");
+  assert.equal(short.failure.uncheckedTextCut, false);
+  const long = await ask({
+    adapter: standInAdapter({ record, outputBytes: EIGHT_MB + 5, exitCode: 1 }),
+    question: "Q",
+  });
+  assert.equal(long.failure.code, "other");
+  assert.equal(long.failure.uncheckedText, "a".repeat(EIGHT_MB));
+  assert.equal(long.failure.uncheckedTextCut, true);
+});
+
+test("a failed program gives no answer, also when its adapter missed the failure", async (t) => {
+  const { record } = testFolder(t);
+  const scenario = { record, output: "looks fine", errorOutput: "broken", exitCode: 3 };
+  for (const read of [({ stdout }) => ({ text: stdout }), ({ stdout }) => JSON.parse(stdout)]) {
+    const { ok, failure } = await ask({
+      adapter: standInAdapter(scenario, { read }),
+      question: "Q",
+    });
+    assert.equal(ok, false);
+    assert.equal(failure.code, "other");
+    assert.equal(failure.agentError, "broken");
+    assert.equal(failure.uncheckedText, "looks fine");
+  }
+});
+
+test("an adapter can refuse before the start", async (t) => {
+  const { record, starts } = testFolder(t);
+  const error = { code: "signed-out", text: "Sign in with the program first" };
+  const adapter = standInAdapter({ record }, { prepare: () => ({ error }) });
+  const { failure } = await ask({ adapter, question: "Q" });
+  assert.equal(failure.code, "signed-out");
+  assert.equal(failure.agentState, "never-started");
+  assert.equal(failure.message, "The agent is not signed in. Sign in with the program first.");
+  assert.deepEqual(starts(), []);
+});
+
+test("a wrong use throws a TypeError and starts nothing", async (t) => {
+  const { folder, record, starts } = testFolder(t);
+  const adapter = standInAdapter({ record });
+  const wrong = [
+    undefined,
+    {},
+    { question: "Q" },
+    { adapter },
+    { adapter, question: " " },
+    { adapter, question: "Q", unknown: 1 },
+    { adapter, question: "Q", folders: "." },
+    { adapter, question: "Q", folders: [join(folder, "missing")] },
+    { adapter, question: "Q", images: [folder] },
+    { adapter, question: "Q", timeoutMs: 0 },
+    { adapter, question: "Q", timeoutMs: Infinity },
+    { adapter, question: "Q", model: "--option" },
+    { adapter, question: "Q", passEnv: ["AGENT_ASK_NOT_SET"] },
+    { adapter: { ...adapter, name: "" }, question: "Q" },
+    { adapter: { ...adapter, request() {} }, question: "Q" },
+  ];
+  for (const options of wrong) await assert.rejects(ask(options), TypeError);
+  assert.deepEqual(starts(), []);
+});

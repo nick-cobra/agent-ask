@@ -1,0 +1,91 @@
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const agent = fileURLToPath(new URL("stand-in-agent.mjs", import.meta.url));
+
+/** The adapter of the stand-in agent. Its error texts look like `[code] text`. */
+export function standInAdapter(scenario, { supports = {}, ...program } = {}) {
+  const start = [agent, JSON.stringify(scenario)];
+  return {
+    name: "stand-in",
+    supports: {
+      folders: true,
+      images: true,
+      schema: true,
+      conversations: true,
+      effort: true,
+      reportsModel: true,
+      ...supports,
+    },
+    isAlias: (requested, reported) => requested === "short" && reported === "full-name-1",
+    program: {
+      command: process.execPath,
+      systems: ["darwin", "linux"],
+      versionArguments: [...start, "--version"],
+      readVersion: (output) => /^stand-in (\S+)$/m.exec(output)?.[1] ?? null,
+      isSafeVersion: (version) => version === "1.0.0",
+      prepare: (call) => ({
+        args: [
+          ...start,
+          ...call.folders.flatMap((folder) => ["--folder", folder]),
+          ...(call.keep ? [] : ["--store-nothing"]),
+          ...(call.conversation ? ["--resume", call.conversation] : []),
+        ],
+        env: { SET_BY_ADAPTER: "yes" },
+      }),
+      read: ({ stdout, stderr, exitCode }) => ({
+        text: stdout,
+        model: scenario.model,
+        conversation: scenario.conversation,
+        usage: scenario.usage,
+        ...(exitCode !== 0 && {
+          error: { code: /\[([a-z-]+)\]/.exec(stderr)?.[1], text: stderr },
+        }),
+      }),
+      ...program,
+    },
+  };
+}
+
+/** A folder for one test. `starts()` returns what the agent recorded. */
+export function testFolder(t) {
+  const folder = mkdtempSync(join(tmpdir(), "agent-ask-test-"));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const record = join(folder, "record.jsonl");
+  return {
+    folder,
+    record,
+    starts() {
+      try {
+        return readFileSync(record, "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line));
+      } catch {
+        return [];
+      }
+    },
+  };
+}
+
+export function isAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Waits until `check` returns something. */
+export async function until(check, limitMs = 10_000) {
+  const end = Date.now() + limitMs;
+  while (Date.now() < end) {
+    const value = check();
+    if (value) return value;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error("the expected state did not come in time");
+}

@@ -1,0 +1,82 @@
+import assert from "node:assert/strict";
+import { chmodSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { delimiter, join } from "node:path";
+import { test } from "node:test";
+import { ask } from "../src/index.mjs";
+import { httpAgent } from "../examples/http-agent.mjs";
+import parrot from "../examples/local-agent.mjs";
+import { testFolder } from "../test-support/stand-in.mjs";
+
+test("the example with a local program works", async (t) => {
+  const { folder } = testFolder(t);
+  const program = join(folder, "parrot");
+  writeFileSync(
+    program,
+    `#!${process.execPath}
+const { readFileSync } = require("node:fs");
+if (process.argv[2] === "--version") console.log("parrot 1.4.0");
+else if (process.argv.includes("signed-out")) { console.error("You are not signed in"); process.exitCode = 1; }
+else console.log(JSON.stringify({ answer: readFileSync(0, "utf8").trim().split("\\n").at(-1), model: "parrot-small-7" }));
+`,
+  );
+  chmodSync(program, 0o755);
+  const path = process.env.PATH;
+  process.env.PATH = `${folder}${delimiter}${path}`;
+  t.after(() => (process.env.PATH = path));
+
+  const answer = await ask({
+    adapter: parrot,
+    question: "Hello?",
+    folders: [folder],
+    model: "small",
+  });
+  assert.equal(answer.answer, "Hello?");
+  assert.equal(answer.agentVersion, "1.4.0");
+  assert.equal(answer.answeredModel, "parrot-small-7");
+  const { failure } = await ask({ adapter: parrot, question: "Hello?", model: "signed-out" });
+  assert.equal(failure.code, "signed-out");
+});
+
+test("the example over HTTP works and starts no program", async (t) => {
+  const received = [];
+  const server = createServer((request, response) => {
+    let body = "";
+    request.on("data", (data) => (body += data));
+    request.on("end", () => {
+      const { question, model } = JSON.parse(body);
+      received.push(question);
+      if (model === "slow") return;
+      if (model === "limited") response.writeHead(429).end();
+      else response.end(JSON.stringify({ answer: "From the server", model: "m-1" }));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.closeAllConnections());
+  t.after(() => server.close());
+  const adapter = httpAgent({ url: `http://127.0.0.1:${server.address().port}/` });
+
+  const answer = await ask({ adapter, question: "Hello?" });
+  assert.equal(answer.answer, "From the server");
+  assert.equal(answer.agentVersion, null);
+  assert.deepEqual(received, ["# Question\n\nHello?\n"]);
+  const limited = await ask({ adapter, question: "Q", model: "limited" });
+  assert.equal(limited.failure.code, "limit-reached");
+  const slow = await ask({ adapter, question: "Q", model: "slow", timeoutMs: 200 });
+  assert.equal(slow.failure.code, "timed-out");
+  assert.equal(slow.failure.agentState, "stopped");
+  const signal = AbortSignal.timeout(200);
+  const cancelled = await ask({ adapter, question: "Q", model: "slow", signal });
+  assert.equal(cancelled.failure.code, "cancelled");
+  const folder = await ask({ adapter, question: "Q", folders: ["."] });
+  assert.equal(folder.failure.code, "option-not-supported");
+});
+
+test("the core does not know any agent", () => {
+  const core = new URL("../src/", import.meta.url);
+  for (const file of readdirSync(core, { withFileTypes: true })) {
+    if (!file.isFile()) continue;
+    const text = readFileSync(new URL(file.name, core), "utf8");
+    assert.doesNotMatch(text, /codex|claude|gemini|openai|anthropic|parrot/i, file.name);
+  }
+});

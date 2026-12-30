@@ -1,0 +1,393 @@
+import { mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { checkAdapter, WrongUse } from "./adapter.mjs";
+import { runProgram } from "./process.mjs";
+import { cleanError, failure } from "./result.mjs";
+import { checkSchema, checkValue } from "./schema.mjs";
+
+const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
+const MAX_TIMEOUT_MS = 2 ** 31 - 1;
+export const MAX_ANSWER_BYTES = 8 * 1024 * 1024;
+// The output of an agent contains its answer and its own notes about the work.
+const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
+const VERSION_TIMEOUT_MS = 20_000;
+const MAX_VERSION_BYTES = 64 * 1024;
+const DELETE_TIMEOUT_MS = 1_000;
+
+const PASSED_VARIABLES = [
+  "HOME",
+  "PATH",
+  "USER",
+  "LOGNAME",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "TERM",
+  "TMPDIR",
+];
+
+const OPTIONS = new Set([
+  "adapter",
+  "question",
+  "folders",
+  "images",
+  "instructions",
+  "model",
+  "effort",
+  "schema",
+  "timeoutMs",
+  "keep",
+  "conversation",
+  "passEnv",
+  "signal",
+  "onStart",
+]);
+
+/** A wrong use of the library, not a failure of an agent. */
+function readOptions(options) {
+  if (typeof options !== "object" || options === null) throw new WrongUse("options are missing");
+  for (const key of Object.keys(options)) {
+    if (!OPTIONS.has(key)) throw new WrongUse(`unknown option "${key}"`);
+  }
+  const {
+    adapter,
+    question,
+    folders = [],
+    images = [],
+    instructions = [],
+    model,
+    effort,
+    schema,
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    keep = false,
+    conversation,
+    passEnv = [],
+    signal,
+    onStart,
+  } = options;
+  checkAdapter(adapter);
+  if (typeof question !== "string" || question.trim() === "") {
+    throw new WrongUse("question must be a text");
+  }
+  for (const [name, list] of Object.entries({ folders, images, instructions, passEnv })) {
+    if (!Array.isArray(list) || list.some((item) => typeof item !== "string" || item === "")) {
+      throw new WrongUse(`${name} must be a list of texts`);
+    }
+  }
+  for (const [name, value] of Object.entries({ model, effort, conversation })) {
+    // A leading "-" could be read as an option by the program of an agent.
+    if (value !== undefined && (typeof value !== "string" || !/^[^-\s][^\s]*$/.test(value))) {
+      throw new WrongUse(`${name} must be one word`);
+    }
+  }
+  if (!(Number.isFinite(timeoutMs) && timeoutMs > 0 && timeoutMs <= MAX_TIMEOUT_MS)) {
+    throw new WrongUse("timeoutMs must be a number of milliseconds above 0");
+  }
+  for (const name of passEnv) {
+    if (process.env[name] === undefined) {
+      throw new WrongUse(`the variable "${name}" from passEnv is not set`);
+    }
+  }
+  return {
+    adapter,
+    question,
+    folders,
+    images,
+    instructions,
+    model,
+    effort,
+    schema,
+    timeoutMs,
+    keep: Boolean(keep) || conversation !== undefined,
+    conversation,
+    passEnv,
+    signal,
+    onStart,
+  };
+}
+
+async function realPath(path, kind) {
+  let real;
+  try {
+    real = await realpath(path);
+    const found = await stat(real);
+    if (kind === "folder" ? found.isDirectory() : found.isFile()) return real;
+  } catch {
+    // Reported below in the same way as a wrong kind.
+  }
+  throw new WrongUse(`${kind} not found: ${path}`);
+}
+
+/** The same text for every agent: the instruction files in their order, then the question. */
+export function buildQuestion(instructions, question) {
+  const parts = instructions.map((text) => `# Instructions\n\n${text.trim()}`);
+  return [...parts, `# Question\n\n${question.trim()}`].join("\n\n") + "\n";
+}
+
+function unsupportedOption(supports, options) {
+  if (options.folders.length > 0 && !supports.folders) return "folders";
+  if (options.images.length > 0 && !supports.images) return "images";
+  if (options.schema !== undefined && !supports.schema) return "schema";
+  if (options.effort !== undefined && !supports.effort) return "effort";
+  if (options.keep && !supports.conversations) return "conversations";
+  return null;
+}
+
+function childEnvironment(passEnv) {
+  const names = [...PASSED_VARIABLES, ...passEnv];
+  return Object.fromEntries(
+    names
+      .filter((name) => process.env[name] !== undefined)
+      .map((name) => [name, process.env[name]]),
+  );
+}
+
+/** Returns the version, or a code when the agent must not be started. */
+async function findVersion(program, { environment, cwd, signal, timeoutMs }) {
+  if (!program.systems.includes(process.platform)) {
+    return { code: "version-not-supported", detail: `System: ${process.platform}.` };
+  }
+  const run = await runProgram({
+    command: program.command,
+    args: program.versionArguments,
+    cwd,
+    env: environment,
+    input: "",
+    timeoutMs: Math.min(VERSION_TIMEOUT_MS, timeoutMs),
+    signal,
+    outputLimit: MAX_VERSION_BYTES,
+  });
+  const { remaining } = run;
+  if (!run.started) return { code: run.code, remaining };
+  if (run.stopped === "cancelled" || run.stopped === "timed-out") {
+    return { code: run.stopped, remaining };
+  }
+  const version = run.exitCode === 0 ? program.readVersion(run.stdout) : null;
+  if (!version || !program.isSafeVersion(version)) {
+    const detail = version ? `Version: ${version}.` : "Its version could not be read.";
+    return { code: "version-not-supported", version, detail, remaining };
+  }
+  return { version, remaining };
+}
+
+async function readOutcome(program, run, call) {
+  const error = { text: run.stderr };
+  try {
+    const outcome = await program.read({ ...run, call });
+    // A failed program never gives an answer, also when its adapter missed the failure.
+    return run.exitCode === 0 ? outcome : { error, ...outcome };
+  } catch {
+    // An agent that fails or is stopped can leave output that its adapter cannot read.
+    return { text: run.stdout, error };
+  }
+}
+
+function sameModel(adapter, requested, reported) {
+  return requested === reported || Boolean(adapter.isAlias?.(requested, reported));
+}
+
+function limitText(text) {
+  const bytes = Buffer.from(text, "utf8");
+  if (bytes.length <= MAX_ANSWER_BYTES) return { text, cut: false };
+  // Streaming mode leaves out a character that the limit cuts in two.
+  const kept = new TextDecoder("utf-8", { ignoreBOM: true }).decode(
+    bytes.subarray(0, MAX_ANSWER_BYTES),
+    { stream: true },
+  );
+  return { text: kept, cut: true };
+}
+
+/** Asks one question. Resolves with a result, also when the agent fails. */
+export async function ask(input) {
+  const options = readOptions(input);
+  const deadline = Date.now() + options.timeoutMs;
+  const { adapter, signal } = options;
+  const folders = await Promise.all(options.folders.map((path) => realPath(path, "folder")));
+  const images = await Promise.all(options.images.map((path) => realPath(path, "image")));
+  const instructions = await Promise.all(
+    options.instructions.map(async (path) => readFile(await realPath(path, "file"), "utf8")),
+  );
+  const environment = childEnvironment(options.passEnv);
+  const secrets = {
+    question: options.question,
+    instructions,
+    values: options.passEnv.map((name) => process.env[name]),
+  };
+
+  const result = {
+    ok: false,
+    answer: null,
+    agent: adapter.name,
+    agentVersion: null,
+    requestedModel: options.model ?? null,
+    answeredModel: "not reported",
+    conversation: null,
+    turnStored: "no",
+    usage: null,
+    remainingProcesses: [],
+    remainingFolder: null,
+    failure: null,
+  };
+  const fail = (code, more) => ({
+    ...result,
+    ok: false,
+    answer: null,
+    failure: failure(code, more),
+  });
+
+  const unsupported = unsupportedOption(adapter.supports, options);
+  if (unsupported) return fail("option-not-supported", { detail: `Option: ${unsupported}.` });
+  if (options.schema !== undefined) {
+    const problem = checkSchema(options.schema);
+    if (problem) return fail("schema-not-supported", { detail: problem });
+  }
+  if (signal?.aborted) return fail("cancelled");
+
+  const privateFolder = await realpath(await mkdtemp(join(tmpdir(), "agent-ask-")));
+  const call = {
+    question: buildQuestion(instructions, options.question),
+    folders,
+    images,
+    schema: options.schema,
+    model: options.model,
+    effort: options.effort,
+    keep: options.keep,
+    conversation: options.conversation,
+    privateFolder,
+  };
+  let run;
+  try {
+    const start = adapter.program ? askProgram : askRemote;
+    run = await start(adapter, call, { environment, deadline, signal, onStart: options.onStart });
+  } finally {
+    result.remainingFolder = await deleteFolder(privateFolder);
+  }
+  result.agentVersion = run.version ?? null;
+  result.remainingProcesses = run.remaining ?? [];
+  if (run.agentState === "never-started") return fail(run.code, { detail: run.detail });
+
+  const { outcome } = run;
+  result.answeredModel = outcome.model ?? "not reported";
+  result.usage = outcome.usage ?? null;
+  if (options.keep) {
+    result.conversation = outcome.conversation ?? options.conversation ?? null;
+    result.turnStored = "unknown";
+  }
+  const { text, cut } = limitText(outcome.text ?? "");
+  const verdict = judge(run, { text, cut, options });
+  if (verdict.code) {
+    return fail(verdict.code, {
+      detail: verdict.detail,
+      agentState: run.agentState,
+      agentError: cleanError(outcome.error?.text, secrets),
+      uncheckedText: text,
+      uncheckedTextCut: cut,
+    });
+  }
+  return { ...result, ok: true, answer: verdict.answer, turnStored: options.keep ? "yes" : "no" };
+}
+
+/** Decides whether the text of an agent is an answer. */
+function judge({ code, outcome }, { text, cut, options }) {
+  if (code) return { code };
+  if (outcome.error) return { code: outcome.error.code ?? "other" };
+  if (options.model && outcome.model && !sameModel(options.adapter, options.model, outcome.model)) {
+    return { code: "model-not-available", detail: "The agent reports another model." };
+  }
+  if (cut) return { code: "answer-too-large" };
+  if (options.schema === undefined) {
+    return text.trim() === "" ? { code: "other", detail: "It gave no answer." } : { answer: text };
+  }
+  let answer;
+  try {
+    answer = JSON.parse(text);
+  } catch {
+    return { code: "schema-mismatch", detail: "It is not JSON." };
+  }
+  const problem = checkValue(options.schema, answer);
+  return problem ? { code: "schema-mismatch", detail: problem } : { answer };
+}
+
+/** Returns the path when the folder could not be deleted in time. */
+async function deleteFolder(folder) {
+  let timer;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(folder), DELETE_TIMEOUT_MS);
+  });
+  const deleted = rm(folder, { recursive: true, force: true }).then(
+    () => null,
+    () => folder,
+  );
+  try {
+    return await Promise.race([deleted, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function askProgram({ program }, call, { environment, deadline, signal, onStart }) {
+  const neverStarted = (code, more) => ({ agentState: "never-started", code, ...more });
+  const found = await findVersion(program, {
+    environment,
+    cwd: call.privateFolder,
+    signal,
+    timeoutMs: deadline - Date.now(),
+  });
+  if (found.code) return neverStarted(found.code, found);
+  const { version } = found;
+
+  const prepared = await program.prepare(call);
+  if (prepared.error) {
+    const { code = "other", text } = prepared.error;
+    return neverStarted(code, { version, detail: text, remaining: found.remaining });
+  }
+  const timeoutMs = deadline - Date.now();
+  if (timeoutMs <= 0) return neverStarted("timed-out", { version });
+  const run = await runProgram({
+    command: program.command,
+    args: prepared.args,
+    cwd: prepared.cwd ?? call.privateFolder,
+    env: { ...environment, ...prepared.env },
+    input: prepared.input ?? call.question,
+    timeoutMs,
+    signal,
+    outputLimit: MAX_OUTPUT_BYTES,
+    onStart,
+  });
+  const remaining = [...found.remaining, ...run.remaining];
+  if (!run.started) return neverStarted(run.code, { version, remaining });
+  return {
+    version,
+    remaining,
+    agentState: run.stopped ? "stopped" : "ended",
+    code: run.stopped,
+    outcome: await readOutcome(program, run, call),
+  };
+}
+
+async function askRemote(adapter, call, { deadline, signal, onStart }) {
+  const control = new AbortController();
+  let code = null;
+  const stopped = new Promise((resolve) => {
+    control.signal.addEventListener("abort", () => resolve({}), { once: true });
+  });
+  const stop = (reason) => {
+    code ??= reason;
+    control.abort();
+  };
+  const timer = setTimeout(() => stop("timed-out"), Math.max(1, deadline - Date.now()));
+  const cancel = () => stop("cancelled");
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    onStart?.();
+    const answer = (async () => adapter.request(call, control.signal))().catch((error) => ({
+      error: { text: String(error?.message ?? error) },
+    }));
+    const outcome = await Promise.race([answer, stopped]);
+    return { agentState: code ? "stopped" : "ended", code, outcome };
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", cancel);
+  }
+}

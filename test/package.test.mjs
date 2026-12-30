@@ -30,35 +30,9 @@ test("--version prints the version in package.json", () => {
   assert.deepEqual(run(source, ["--version"]), printed(manifest.version));
 });
 
-test("--help prints one line that says what the command is for", () => {
-  assert.deepEqual(run(source, ["--help"]), {
-    status: 0,
-    stdout:
-      "agent-ask: ask an AI coding agent for an opinion, without letting it change anything.\n",
-    stderr: "",
-  });
-});
-
-for (const args of [
-  [],
-  ["What is this?"],
-  ["--unknown"],
-  ["--version", "extra"],
-  ["--help", "extra"],
-  ["--version", "--version"],
-  ["--help", "--help"],
-]) {
-  test(`any other call is refused: ${JSON.stringify(args)}`, () => {
-    assert.deepEqual(run(source, args), {
-      status: 2,
-      stdout: "",
-      stderr: "agent-ask: asking an agent is not available in this version yet.\n",
-    });
-  });
-}
-
-test("the package exports only its version", () => {
-  assert.deepEqual({ ...api }, { version: manifest.version });
+test("the package exports only its public parts", () => {
+  assert.deepEqual(Object.keys(api).sort(), ["ask", "failureCodes", "version"]);
+  assert.equal(api.version, manifest.version);
 });
 
 const dependencyKinds = (content) =>
@@ -110,5 +84,8 @@ test("npm can pack and install the package, and then finds the command by its na
   const tools = emptyFolder(t);
   symlinkSync(process.execPath, join(tools, "node"));
   const env = { ...process.env, PATH: `${join(prefix, "bin")}:${tools}` };
-  assert.deepEqual(run("agent-ask", ["--version"], { cwd: folder, env }), printed(manifest.version));
+  assert.deepEqual(
+    run("agent-ask", ["--version"], { cwd: folder, env }),
+    printed(manifest.version),
+  );
 });

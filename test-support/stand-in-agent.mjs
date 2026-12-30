@@ -1,0 +1,49 @@
+#!/usr/bin/env node
+// Plays an agent. Its first argument is a scenario as JSON. It writes what it
+// received to `record`, one line for each start.
+import { spawn } from "node:child_process";
+import { appendFileSync, readdirSync } from "node:fs";
+
+const scenario = JSON.parse(process.argv[2]);
+if (process.argv[3] === "--version") {
+  console.log(scenario.version ?? "stand-in 1.0.0");
+  process.exit(0);
+}
+
+let question = "";
+process.stdin.setEncoding("utf8");
+for await (const chunk of process.stdin) question += chunk;
+
+const record = {
+  pid: process.pid,
+  question,
+  arguments: process.argv.slice(3),
+  environment: process.env,
+  cwd: process.cwd(),
+  files: readdirSync("."),
+};
+
+if (scenario.escape) {
+  // The middle process starts a child in a group of its own and then ends, so
+  // the child has lost its parent. The child ignores the first request to end.
+  const child = "process.on('SIGTERM',()=>{});process.on('SIGHUP',()=>{});setInterval(()=>{},1000)";
+  const middle = `
+    const { spawn } = require("node:child_process");
+    const child = spawn(process.execPath, ["-e", ${JSON.stringify(child)}], { detached: true, stdio: ["ignore", process.argv[1] === "holds-output" ? 3 : "ignore", "ignore"] });
+    console.log(child.pid);
+    setTimeout(() => process.exit(), 1200);`;
+  const middleProcess = spawn(process.execPath, ["-e", middle, String(scenario.escape)], {
+    stdio: ["ignore", "pipe", "ignore", 1],
+  });
+  record.child = await new Promise((resolve) => {
+    middleProcess.stdout.once("data", (data) => resolve(Number(data)));
+  });
+  await new Promise((resolve) => middleProcess.once("exit", resolve));
+}
+appendFileSync(scenario.record, `${JSON.stringify(record)}\n`);
+
+if (scenario.output !== undefined) process.stdout.write(scenario.output);
+if (scenario.outputBytes) process.stdout.write("a".repeat(scenario.outputBytes));
+if (scenario.errorOutput) process.stderr.write(scenario.errorOutput);
+if (scenario.hang) setInterval(() => {}, 1000);
+else process.exitCode = scenario.exitCode ?? 0;

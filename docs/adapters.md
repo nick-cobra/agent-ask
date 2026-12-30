@@ -1,0 +1,71 @@
+# Adapters
+
+An adapter tells `agent-ask` how to talk to one agent. The core does everything that is the same for all agents: the time limit, the clean environment, the private folder, the end of every process, the check of the answer and the result.
+
+An adapter is a plain object. A file for `--adapter` exports it as its default export.
+
+```js
+export default {
+  name: "parrot",
+  supports: {
+    folders: true,
+    images: false,
+    schema: false,
+    conversations: false,
+    effort: false,
+    reportsModel: true,
+  },
+  isAlias: (requested, reported) => requested === "small" && reported.startsWith("parrot-small-"),
+  program: {/* see "An agent with a local program" */},
+};
+```
+
+- `supports` says what the agent can do. A call that needs something else ends with `option-not-supported`, and nothing is sent.
+- `isAlias` is optional. It returns true when the agent reports the requested model under another name. Any other name ends the call with `model-not-available`.
+
+An adapter has either `program` or `request`.
+
+## An agent with a local program
+
+[examples/local-agent.mjs](../examples/local-agent.mjs) is a complete example. `program` contains:
+
+| Field                    | Meaning                                                                         |
+| ------------------------ | ------------------------------------------------------------------------------- |
+| `command`                | The program to start.                                                           |
+| `systems`                | The values of `process.platform` for which the limits of the agent were tested. |
+| `versionArguments`       | The arguments that make the program print its version.                          |
+| `readVersion(output)`    | Returns the version, or null.                                                   |
+| `isSafeVersion(version)` | Returns true only for a version whose limits were tested.                       |
+| `prepare(call)`          | Returns how to start the agent.                                                 |
+| `read(run)`              | Returns what the agent answered.                                                |
+
+`prepare` gets:
+
+| Field                       | Meaning                                                        |
+| --------------------------- | -------------------------------------------------------------- |
+| `question`                  | The complete text, with the instructions.                      |
+| `folders`, `images`         | Real, absolute paths.                                          |
+| `schema`, `model`, `effort` | As given by the caller, or undefined.                          |
+| `keep`                      | False: the agent must not store the conversation.              |
+| `conversation`              | The ID of the conversation to continue, or undefined.          |
+| `privateFolder`             | An empty folder for this call. The core deletes it afterwards. |
+
+It returns `args`, and optionally `env` (added to the clean environment), `cwd` (the private folder when missing) and `input` (the question when missing). The function must start the agent so that it can read only `folders` and `images`, and cannot change anything, start other programs with more rights, or use the network. **The core cannot do this for an adapter.**
+
+When the agent cannot be asked, for example because nobody is signed in, `prepare` returns only `error: { code, text }`. The agent is then not started. This `text` becomes part of the message to the caller, so it must be your own words.
+
+`read` gets `stdout`, `stderr`, `exitCode`, `exitSignal` and `call`. The agent may have failed or been stopped, so the output can be incomplete. It returns:
+
+| Field          | Meaning                                              |
+| -------------- | ---------------------------------------------------- |
+| `text`         | The answer as text. With a schema, it is JSON.       |
+| `model`        | The model that answered, if the agent reports it.    |
+| `conversation` | The ID of the conversation, if the agent reports it. |
+| `usage`        | What the agent says about its use, unchanged.        |
+| `error`        | Only after a failure: `{ code, text }`.              |
+
+`error.code` is `signed-out`, `limit-reached`, `model-not-available` or `conversation-not-found`. Without a code, the failure is `other`. The core takes the last line of `error.text`, removes private text from it and gives it to the caller.
+
+## An agent without a local program
+
+[examples/http-agent.mjs](../examples/http-agent.mjs) is a complete example. The adapter has one function `request(call, signal)` instead of `program`. It gets the same `call` and returns, or promises, the same object as `read`. It must stop when `signal` aborts. The core starts no program, and `agentVersion` is null.
