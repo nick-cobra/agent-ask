@@ -224,6 +224,22 @@ async function completeOutput(streams, closed) {
   for (const stream of streams) stream.isComplete = true;
 }
 
+/** Starts a program. Some problems are thrown and some come as an event. */
+async function start(command, args, options) {
+  try {
+    const child = spawn(command, args, options);
+    const ended = new Promise((resolve) => child.once("exit", resolve));
+    const closed = new Promise((resolve) => child.once("close", resolve));
+    await new Promise((resolve, reject) => {
+      child.once("spawn", resolve);
+      child.once("error", reject);
+    });
+    return { child, ended, closed };
+  } catch (error) {
+    return { error };
+  }
+}
+
 /**
  * Runs a program until it ends, the time is over, the signal aborts or the
  * output is too large. Everything it started has ended when this returns.
@@ -241,13 +257,20 @@ export async function runProgram({
 }) {
   if (signal?.aborted) return { started: false, code: "cancelled", remaining: [] };
   if (Date.now() >= deadline) return { started: false, code: "timed-out", remaining: [] };
-  const child = spawn(command, args, {
+  const { child, ended, closed, error } = await start(command, args, {
     cwd,
     // Node.js adds this variable by itself when it is not named here.
     env: { NODE_V8_COVERAGE: undefined, ...env },
     detached: true,
     stdio: ["pipe", "pipe", "pipe"],
   });
+  if (error) {
+    if (["ENOENT", "EACCES"].includes(error.code)) {
+      return { started: false, code: "not-installed", remaining: [] };
+    }
+    const detail = `The program could not be started: ${error.code ?? "unknown reason"}.`;
+    return { started: false, code: "other", detail, remaining: [] };
+  }
   for (const stream of child.stdio) stream.on("error", () => {});
   let stop;
   const stopped = new Promise((resolve) => (stop = resolve));
@@ -260,17 +283,6 @@ export async function runProgram({
   }
   const readOutput = collectStart(child.stdout, outputLimit);
   const readErrorOutput = collectEnd(child.stderr, ERROR_OUTPUT_BYTES);
-  let end = { exitCode: null, exitSignal: null };
-  const ended = new Promise((resolve) => {
-    child.once("exit", (exitCode, exitSignal) => resolve((end = { exitCode, exitSignal })));
-  });
-  const closed = new Promise((resolve) => child.once("close", resolve));
-
-  const problem = await new Promise((resolve) => {
-    child.once("spawn", () => resolve(null));
-    child.once("error", resolve);
-  });
-  if (problem) return { started: false, code: "not-installed", remaining: [] };
 
   const family = new Family(child.pid);
   family.look();
@@ -317,7 +329,8 @@ export async function runProgram({
     stopped: stopReason,
     // It can also become clear only after the end of the program.
     tooLarge: written > outputLimit,
-    ...end,
+    exitCode: child.exitCode,
+    exitSignal: child.signalCode,
     stdout: readOutput(),
     stderr: readErrorOutput(),
     remaining,

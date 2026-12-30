@@ -392,6 +392,34 @@ test("a long log of the agent is not called a long answer", async (t) => {
   assert.match(failure.message, /64 MB/);
 });
 
+test("a program that cannot be started is a failure, also when Node.js throws", async (t) => {
+  const { record } = testFolder(t);
+  // Longer than the system allows for the arguments of a program.
+  const args = ["x".repeat(8 * 1024 * 1024)];
+  const adapter = standInAdapter({ record }, { prepare: () => ({ args }) });
+  const { failure } = await ask({ adapter, question: "Q" });
+  assert.equal(failure.code, "other");
+  assert.equal(failure.agentState, "never-started");
+  assert.match(failure.message, /could not be started: E2BIG/);
+});
+
+test("a question with very many lines does not delay the result of a failure", async (t) => {
+  const { record } = testFolder(t);
+  const lines = Array.from({ length: 20_000 }, (_, index) => `+ line ${index} of a long change`);
+  const outcome = { text: "", usage: { note: "u".repeat(5_000_000) }, error: {} };
+  const question = lines.join("\n");
+  const read = (last) => () => ({ ...outcome, error: { text: `${"e".repeat(500_000)}${last}` } });
+  const slow = standInAdapter({ record }, { read: read("") });
+  const begin = Date.now();
+  const long = await ask({ adapter: slow, question });
+  assert.ok(Date.now() - begin < 5_000);
+  // What could not be searched to the end is left out.
+  assert.deepEqual([long.usage, long.failure.agentError], [null, ""]);
+  const quick = standInAdapter({ record }, { read: read(`\nno: ${lines[19_999]}`) });
+  const { failure } = await ask({ adapter: quick, question });
+  assert.equal(failure.agentError, "no: [removed]");
+});
+
 test("a long error output counts as output too", async (t) => {
   const { record } = testFolder(t);
   const adapter = standInAdapter({ record, output: "a", errorBytes: 65 * 1024 * 1024 });

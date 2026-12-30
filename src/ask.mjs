@@ -179,7 +179,7 @@ async function findAgent(program, { environment, cwd, signal, deadline }) {
     outputLimit: MAX_VERSION_BYTES,
   });
   const { remaining } = run;
-  if (!run.started) return refused(run.code);
+  if (!run.started) return refused(run.code, { detail: run.detail });
   if (run.stopped === "cancelled" || run.stopped === "timed-out") {
     return refused(run.stopped, { remaining });
   }
@@ -499,7 +499,7 @@ async function askProgram({ program }, call, { environment, deadline, signal, on
     onStart,
   });
   const remaining = [...found.remaining, ...run.remaining];
-  if (!run.started) return neverStarted(run.code, { version, remaining });
+  if (!run.started) return neverStarted(run.code, { version, detail: run.detail, remaining });
   const outcome = await readOutcome(program, run, call);
   return {
     version,

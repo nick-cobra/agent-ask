@@ -34,12 +34,20 @@ export function failure(code, { detail, agentState = "never-started", ...rest } 
 const LONG_ENOUGH = 8;
 const MAX_ERROR_LENGTH = 500;
 const MAX_SEARCHED_LENGTH = 1024 * 1024;
+const MAX_SEARCH_MS = 100;
 
 // An agent often prints its input as JSON, where some characters look different.
 const formsOf = (text) => [text, JSON.stringify(text).slice(1, -1)];
 
+const known = new WeakMap();
+
 /** Every private text: the whole texts, and the lines of longer ones. */
-function privateTexts({ question, instructions, values }) {
+function privateTexts(secrets) {
+  if (!known.has(secrets)) known.set(secrets, listPrivateTexts(secrets));
+  return known.get(secrets);
+}
+
+function listPrivateTexts({ question, instructions, values }) {
   const whole = [question, ...values].flatMap((item) => [item, item.trim()]);
   const lines = [question, ...instructions, ...values]
     .flatMap((item) => item.split(/\r?\n/))
@@ -50,15 +58,22 @@ function privateTexts({ question, instructions, values }) {
     .flatMap((item) => formsOf(item).map((form) => ({ form, isShort: item.length < LONG_ENOUGH })));
 }
 
-/** Every place of a private text, also when two of them overlap. */
-function findPrivateText(text, secrets) {
-  return privateTexts(secrets).flatMap(({ form, isShort }) => {
-    const found = [];
-    for (let at = text.indexOf(form); at !== -1; at = text.indexOf(form, at + 1)) {
+/**
+ * Every place where a private text reaches into the part after `start`, also when
+ * two of them overlap. Null when the search takes longer than the limit, because
+ * a question can have very many lines.
+ */
+function findPrivateText(text, secrets, { start = 0, limit = Infinity } = {}) {
+  const end = performance.now() + limit;
+  const found = [];
+  for (const { form, isShort } of privateTexts(secrets)) {
+    if (performance.now() > end) return null;
+    const first = form.includes("\n") ? Math.max(0, start - form.length + 1) : start;
+    for (let at = text.indexOf(form, first); at !== -1; at = text.indexOf(form, at + 1)) {
       found.push({ from: at, to: at + form.length, isShort });
     }
-    return found;
-  });
+  }
+  return found;
 }
 
 function removePlaces(text, places) {
@@ -71,8 +86,10 @@ function removePlaces(text, places) {
   return result + text.slice(done);
 }
 
+/** Also true when the search takes too long. */
 export function hasPrivateText(text, secrets) {
-  return privateTexts(secrets).some(({ form }) => text.includes(form));
+  const end = performance.now() + MAX_SEARCH_MS;
+  return privateTexts(secrets).some(({ form }) => performance.now() > end || text.includes(form));
 }
 
 /**
@@ -105,8 +122,10 @@ export function cleanError(text, secrets) {
   const end = all.trimEnd().length;
   const start = all.lastIndexOf("\n", end - 1) + 1;
   // A private text with several lines can begin above the last line.
-  const places = findPrivateText(all, secrets).filter(({ from, to }) => to > start && from < end);
-  if (places.some(({ isShort }) => isShort)) return "";
+  const places = findPrivateText(all, secrets, { start, limit: MAX_SEARCH_MS })?.filter(
+    ({ from }) => from < end,
+  );
+  if (!places || places.some(({ isShort }) => isShort)) return "";
   const inLine = places.map(({ from, to }) => ({
     from: Math.max(from - start, 0),
     to: to - start,
