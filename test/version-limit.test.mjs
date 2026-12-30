@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
+import { EventEmitter } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
@@ -79,4 +80,37 @@ test("a start of the agent that takes too long does not send the question", asyn
   assert.equal(failure.code, "timed-out");
   assert.equal(started, false);
   assert.equal(sent.mock.callCount(), 0);
+});
+
+test("a start that fails with an event is a failure, or the end of the call", async (t) => {
+  const { record } = testFolder(t);
+  const now = Date.now.bind(Date);
+  const cases = [
+    ["ENOENT", "not-installed"],
+    ["EACCES", "not-installed"],
+    ["EMFILE", "other"],
+    ["EMFILE", "cancelled", ({ control }) => control.abort()],
+    ["EMFILE", "timed-out", ({ delay }) => delay()],
+  ];
+  for (const [reason, code, before] of cases) {
+    const control = new AbortController();
+    let later = 0;
+    t.mock.method(Date, "now", () => now() + later);
+    t.mock.method(childProcess, "spawn", () => {
+      // Node.js gives this program no input and no output.
+      const child = new EventEmitter();
+      setImmediate(() => {
+        before?.({ control, delay: () => (later = 60_000) });
+        child.emit("error", Object.assign(new Error("no start"), { code: reason }));
+      });
+      return child;
+    });
+    syncBuiltinESMExports();
+    const adapter = standInAdapter({ record });
+    const result = await ask({ adapter, question: "Q", timeoutMs: 30_000, signal: control.signal });
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    assert.deepEqual([result.failure.code, result.failure.agentState], [code, "never-started"]);
+    if (code === "other") assert.match(result.failure.message, /could not be started: EMFILE/);
+  }
 });

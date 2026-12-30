@@ -206,9 +206,10 @@ export function checkValue(schema, value) {
   const within = (key, problem) =>
     problem && { place: `/${key}${problem.place}`, text: problem.text };
   const wrong = (text) => ({ place: "", text });
-  // The same part can be reached through many branches. It is checked once.
+  // Work can only multiply at an "anyOf", so its results are remembered.
   const results = new Map();
   const visit = (node, item) => {
+    if (!has(node, "anyOf")) return check(node, item);
     if (!results.has(node)) results.set(node, new Map());
     const known = results.get(node);
     if (!known.has(item)) known.set(item, check(node, item));

@@ -265,6 +265,8 @@ export async function runProgram({
     stdio: ["pipe", "pipe", "pipe"],
   });
   if (error) {
+    if (signal?.aborted) return { started: false, code: "cancelled", remaining: [] };
+    if (Date.now() >= deadline) return { started: false, code: "timed-out", remaining: [] };
     if (["ENOENT", "EACCES"].includes(error.code)) {
       return { started: false, code: "not-installed", remaining: [] };
     }

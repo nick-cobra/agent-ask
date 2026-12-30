@@ -186,6 +186,14 @@ test("a short value that JSON writes in a longer form empties the error line", (
   assert.equal(cleanError("no: \\u0001\\u0002", secrets), "");
 });
 
+test("a private text that is repeated very often is not shown, without a long search", () => {
+  const secrets = { question: "aaaaaaaa", instructions: [], values: [] };
+  const begin = performance.now();
+  // The field is empty when the search takes too long.
+  assert.match(cleanError("a".repeat(1024 * 1024), secrets), /^(\[removed\])?$/);
+  assert.ok(performance.now() - begin < 500);
+});
+
 test("two private texts that overlap are both removed", () => {
   const values = ["SHAREDLINE\nsecret"];
   const secrets = { question: "start\nSHAREDLINE", instructions: [], values };

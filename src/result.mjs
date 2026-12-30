@@ -67,11 +67,14 @@ function findPrivateText(text, secrets, { start = 0, limit = Infinity } = {}) {
   const end = performance.now() + limit;
   const found = [];
   for (const { form, isShort } of privateTexts(secrets)) {
-    if (performance.now() > end) return null;
     const first = form.includes("\n") ? Math.max(0, start - form.length + 1) : start;
+    let last = null;
     for (let at = text.indexOf(form, first); at !== -1; at = text.indexOf(form, at + 1)) {
-      found.push({ from: at, to: at + form.length, isShort });
+      if (performance.now() > end) return null;
+      if (last && at <= last.to) last.to = at + form.length;
+      else found.push((last = { from: at, to: at + form.length, isShort }));
     }
+    if (performance.now() > end) return null;
   }
   return found;
 }
