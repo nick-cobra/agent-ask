@@ -3,7 +3,7 @@ import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { ask, failureCodes } from "../src/index.mjs";
-import { standInAdapter, testFolder } from "../test-support/stand-in.mjs";
+import { isAlive, standInAdapter, testFolder } from "../test-support/stand-in.mjs";
 
 const EIGHT_MB = 8 * 1024 * 1024;
 const schema = {
@@ -388,7 +388,32 @@ test("a long log of the agent is not called a long answer", async (t) => {
   );
   const { failure } = await ask({ adapter, question: "Q" });
   assert.equal(failure.code, "other");
+  assert.equal(failure.agentState, "stopped");
   assert.match(failure.message, /64 MB/);
+});
+
+test("an answer of more than 64 MB stops the agent", async (t) => {
+  const { record, starts } = testFolder(t);
+  const adapter = standInAdapter({ record, outputBytes: 64 * 1024 * 1024 + 1, hang: true });
+  const { failure } = await ask({ adapter, question: "Q" });
+  assert.equal(failure.code, "answer-too-large");
+  assert.equal(failure.agentState, "stopped");
+  assert.equal(isAlive(starts()[0].pid), false);
+});
+
+test("the check of a large answer has a limit of time, and a right one passes", async (t) => {
+  const { record } = testFolder(t);
+  const items = { type: "integer" };
+  const list = { ...schema, properties: { good: { type: "array", items } } };
+  const text = JSON.stringify({ good: Array(1_000_001).fill(0) });
+  const adapter = standInAdapter({ record }, { read: () => ({ text }) });
+  const right = await ask({ adapter, question: "Q", schema: list });
+  assert.equal(right.ok, true);
+  let now = 0;
+  t.mock.method(performance, "now", () => (now += 600));
+  const { failure } = await ask({ adapter, question: "Q", schema: list });
+  assert.equal(failure.code, "schema-mismatch");
+  assert.match(failure.message, /too much work/);
 });
 
 test("a long log that the adapter cannot read is not called a long answer", async (t) => {
@@ -475,6 +500,26 @@ test("an empty model name counts as not reported", async (t) => {
   const { record } = testFolder(t);
   const adapter = standInAdapter({ record, output: "a", model: "" });
   assert.equal((await ask({ adapter, question: "Q", model: "m-1" })).answeredModel, "not reported");
+});
+
+test("over HTTP, the state says how the call ended", async () => {
+  const { supports } = standInAdapter({});
+  const hangs = () => new Promise(() => {});
+  const cases = [
+    [() => ({ text: "" }), () => ({}), "other", "ended"],
+    [() => Promise.reject(new Error("no")), () => ({}), "other", "ended"],
+    [hangs, () => ({ timeoutMs: 200 }), "timed-out", "stopped"],
+    [hangs, () => ({ signal: AbortSignal.timeout(200) }), "cancelled", "stopped"],
+    [hangs, () => ({ signal: AbortSignal.abort() }), "cancelled", "never-started"],
+  ];
+  for (const [request, options, code, state] of cases) {
+    const adapter = { name: "a", supports, request };
+    const begin = Date.now();
+    const result = await ask({ adapter, question: "Q", ...options() });
+    assert.ok(Date.now() - begin < 5_000);
+    assert.deepEqual([result.failure.code, result.failure.agentState], [code, state]);
+    assert.deepEqual([result.agentVersion, result.remainingProcesses], [null, []]);
+  }
 });
 
 test("over HTTP, an answer after the time is over does not count", async () => {
