@@ -445,6 +445,25 @@ test("a value is checked through a very long chain of definitions", () => {
   }
 });
 
+test("a chain that very many places share is followed once for each value", () => {
+  const $defs = { d0: { type: "integer" } };
+  for (let index = 1; index < 350; index++)
+    $defs[`d${index}`] = { anyOf: [{ type: "null" }, { $ref: `#/$defs/d${index - 1}` }] };
+  const names = Array.from({ length: 12_000 }, (_, index) => `name${index}`);
+  // Once with a value that fits at the end of the chain, and once with one that does not.
+  for (const [value, other] of [
+    [1, { type: "null" }],
+    ["x", {}],
+  ]) {
+    const field = () => ({ anyOf: [{ $ref: "#/$defs/d349" }, { ...other }] });
+    const schema = { ...object(Object.fromEntries(names.map((name) => [name, field()]))), $defs };
+    const answer = Object.fromEntries(names.map((name) => [name, value]));
+    const begin = performance.now();
+    assert.equal(checkValue(schema, answer), null);
+    assert.ok(performance.now() - begin < 500);
+  }
+});
+
 test("every schema on the way through anyOf must fit", () => {
   const inner = { type: "integer", anyOf: [{ minimum: 5 }, { maximum: 1 }] };
   const schema = object({ a: { anyOf: [{ type: "null" }, { ...inner }, { const: 3 }] } });
@@ -507,6 +526,11 @@ test("only the JSON of a schema counts, up to 1 MB", async () => {
     assert.equal(failure.code, "schema-not-supported");
     assert.match(failure.message, message);
   }
+  // Such a number is read once, so what was checked is what counts.
+  const changing = new Number(1);
+  let reads = 0;
+  changing.valueOf = () => (reads++ === 0 ? 1 : Infinity);
+  assert.equal(readSchema(object({ a: { const: changing } })).schema.properties.a.const, 1);
 });
 
 test("a cancelled call does not check its schema", async () => {

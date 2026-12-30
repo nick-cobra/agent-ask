@@ -154,3 +154,20 @@ test("a cancellation or the end of the time while the version is read is not los
   }
   assert.equal(wasStarted(), false);
 });
+
+test("a working folder that never answers does not hold the call", async (t) => {
+  const { folder, record } = testFolder(t);
+  const { access } = fsPromises;
+  const missing = join(folder, "missing");
+  t.mock.method(fsPromises, "access", (path, mode) =>
+    path === missing ? new Promise(() => {}) : access(path, mode),
+  );
+  syncBuiltinESMExports();
+  const adapter = standInAdapter({ record }, { prepare: () => ({ args: [], cwd: missing }) });
+  const begin = Date.now();
+  const { failure } = await ask({ adapter, question: "Q" });
+  t.mock.restoreAll();
+  syncBuiltinESMExports();
+  assert.ok(Date.now() - begin < 5_000);
+  assert.deepEqual([failure.code, failure.agentState], ["other", "never-started"]);
+});
