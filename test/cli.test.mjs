@@ -32,6 +32,8 @@ function run(args, options = {}) {
   const { status, stdout, stderr } = spawnSync(command, args, {
     encoding: "utf8",
     input: "",
+    timeout: 60_000,
+    killSignal: "SIGKILL",
     ...options,
   });
   return { status, stdout, stderr };
@@ -285,7 +287,10 @@ test("a signal also ends the command while it waits for the question", async (t)
   assert.equal(wasStarted(), false);
 });
 
-test("a folder that could not be deleted is named, also with --json", (t) => {
+// The administrator can delete every folder.
+const skip = process.getuid() === 0;
+
+test("a folder that could not be deleted is named, also with --json", { skip }, (t) => {
   const { folder, record } = testFolder(t);
   const adapter = adapterFile(folder, { record, output: "Yes." });
   writeFileSync(

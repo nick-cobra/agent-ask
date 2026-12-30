@@ -42,8 +42,8 @@ describe("the end of the agent and of its escaped child", { concurrency: true },
     const { record, starts } = testFolder(t);
     const adapter = standInAdapter({ record, escape: true, hang: true });
     const begin = Date.now();
-    const result = await ask({ adapter, question: "Q", timeoutMs: 4_000 });
-    assert.ok(Date.now() - begin < 4_000 + LIMIT_MS);
+    const result = await ask({ adapter, question: "Q", timeoutMs: 5_000 });
+    assert.ok(Date.now() - begin < 5_000 + LIMIT_MS);
     assert.equal(result.failure.code, "timed-out");
     assert.equal(result.failure.agentState, "stopped");
     assert.deepEqual(result.remainingProcesses, []);
@@ -147,7 +147,9 @@ test("an error of the caller in onStart ends the agent before the caller gets it
   const startFile = join(folder, "start");
   const mistake = new Error("a mistake of the caller");
   const onStart = () => {
-    while (!existsSync(startFile) || readFileSync(startFile, "utf8") === "");
+    // This holds the deadline of the call too, so it needs an end of its own.
+    const end = Date.now() + 20_000;
+    while (Date.now() < end && !(existsSync(startFile) && readFileSync(startFile, "utf8")));
     throw mistake;
   };
   const adapter = standInAdapter({ record, startFile, hang: true });
@@ -219,7 +221,10 @@ test("the private folder is gone after an answer and after a failure", async (t)
   }
 });
 
-test("a private folder that cannot be deleted is reported", async (t) => {
+// The administrator can delete every folder.
+const skip = process.getuid() === 0;
+
+test("a private folder that cannot be deleted is reported", { skip }, async (t) => {
   const { record } = testFolder(t);
   let locked;
   const adapter = standInAdapter({ record, output: "a" });

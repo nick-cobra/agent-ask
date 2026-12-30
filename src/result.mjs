@@ -118,8 +118,9 @@ export function hasPrivateText(text, secrets) {
 
 /**
  * Returns a function that gives a name of the schema for a message. A name with a
- * longer private text is hidden, also when the name is JSON with this text inside. A short one is hidden only when it is the whole
- * name, because the message must stay clear. All searches of one call share the limit.
+ * longer private text is hidden, also when the name is JSON with this text inside. A short
+ * one is hidden only when it is the whole name, because the message must stay clear. All
+ * searches of one call share the limit.
  */
 export function nameHider(secrets) {
   const whole = new Set(
@@ -140,6 +141,27 @@ export function nameHider(secrets) {
     left -= performance.now() - begin;
     return isHidden ? "[removed]" : name;
   };
+}
+
+/**
+ * The parts of a message are clean, but together they can still be the question or a
+ * value. Then the details are left out. The code of the failure says the same as the
+ * fixed words, so these can go too. The command prints all of it in one line, so a text
+ * that begins before the message counts too.
+ */
+export function cleanMessage({ code, message }, { question, values }) {
+  const texts = [question, ...values]
+    .flatMap((text) => [text, text.trim()])
+    .filter((text) => !isShortText(text))
+    .flatMap(formsOf);
+  const before = `agent-ask: ${code}: `;
+  const isClean = (text) => {
+    const line = before + text;
+    const reaches = (layer, form) =>
+      layer.includes(form, Math.max(0, before.length - form.length + 1));
+    return ![line, ...layersOf(line)].some((layer) => texts.some((form) => reaches(layer, form)));
+  };
+  return [message, MESSAGES[code]].find(isClean) ?? "[removed]";
 }
 
 /** Limits the work. A first line that is cut could contain an unknown part of a private text. */

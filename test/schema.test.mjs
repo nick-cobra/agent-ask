@@ -391,7 +391,9 @@ test("the list of the private texts does not use the time of the search", (t) =>
   assert.equal(hasPrivateText("the reason", secrets()), false);
 });
 
-test("a long text with escapes is not read as JSON, because that needs much memory", () => {
+test("a long text with escapes is not read as JSON, because that needs much memory", (t) => {
+  // The time does not pass, so only the length can end the search.
+  t.mock.method(performance, "now", () => 0);
   const secrets = { question: "Is it good?", instructions: [], values: [] };
   assert.equal(hasPrivateText('\\"'.repeat(1_000), secrets), false);
   assert.equal(hasPrivateText('\\"'.repeat(1_000_000), secrets), true);
@@ -431,17 +433,24 @@ test("a value is checked through a very long chain of definitions", () => {
     "one anyOf": (next) => ({ anyOf: [next] }),
     "two in anyOf": (next) => ({ anyOf: [{ type: "null" }, next] }),
   };
-  for (const [name, link] of Object.entries(links)) {
-    const $defs = { d0: { type: "integer" } };
+  const entries = Object.entries(links).flatMap(([name, link]) => [
+    [name, link, false],
+    [`${name}, the last one first`, link, true],
+  ]);
+  for (const [name, link, isReversed] of entries) {
+    const list = [["d0", { type: "integer" }]];
     for (let index = 1; index < 15_000; index++)
-      $defs[`d${index}`] = link({ $ref: `#/$defs/d${index - 1}` });
+      list.push([`d${index}`, link({ $ref: `#/$defs/d${index - 1}` })]);
+    const $defs = Object.fromEntries(isReversed ? list.reverse() : list);
     const { schema, problem } = readSchema({
       ...object({ a: { $ref: "#/$defs/d14999" } }),
       $defs,
     });
     assert.equal(problem ?? checkSchema(schema), null, name);
+    const begin = performance.now();
     assert.equal(checkValue(schema, { a: 1 }), null, name);
     assert.match(checkValue(schema, { a: "x" }), /^#\/a: (wrong type|matches no schema)/, name);
+    assert.ok(performance.now() - begin < 1_000, name);
   }
 });
 
@@ -502,6 +511,148 @@ test("a slow pattern that many ways lead to is used once for each value", () => 
   assert.ok(performance.now() - begin < 2_500);
 });
 
+test("only results that can be used again are remembered", (t) => {
+  const text = { type: "string", pattern: "^" };
+  const list = (items) => ({ type: "array", items });
+  const nest = (item, depth) => (depth === 0 ? item : [nest(item, depth - 1)]);
+  const answer = (depth) => Array.from({ length: 2_000 }, (_, index) => nest(`t${index}`, depth));
+  const [one, two] = [{ $ref: "#/$defs/one" }, { $ref: "#/$defs/two" }];
+  const isNull = { type: "null" };
+  const twice = (node) => ({ anyOf: [list({ anyOf: [isNull, node] }), list(node)] });
+  const cases = {
+    "no definition": [list(list(text)), 1, {}, 0],
+    "used once": [list(one), 1, { one: list(two), two: text }, 0],
+    "used once in anyOf": [list({ anyOf: [isNull, one] }), 1, { one: list(text) }, 0],
+    // The same text can come again in another place of the answer.
+    "a text in anyOf": [list({ anyOf: [isNull, text] }), 0, {}, 2_000],
+    "a long text in anyOf": [
+      { anyOf: [list(isNull), list({ anyOf: [isNull, { minLength: 16_384 }] })] },
+      0,
+      {},
+      0,
+      ["a".repeat(16_384)],
+    ],
+    "a medium amount of work": [
+      list({ anyOf: [one, one, {}] }),
+      0,
+      { one: { enum: [..."abcdefghij"] } },
+      2_000,
+    ],
+    // The first way is right, so the second is not needed.
+    "used twice": [twice(one), 0, { one: text }, 2_000],
+    "used twice, and small": [twice(one), 0, { one: { type: "string" } }, 0],
+    "used once through another one": [list(one), 0, { one: two, two: text }, 0],
+    "a right anyOf": [twice(one), 0, { one: { anyOf: [isNull, text] } }, 2_000],
+    // What contains a remembered part is small again.
+    "around one that is used twice": [twice(one), 1, { one: list(two), two: text }, 2_000],
+    "both used twice": [
+      { anyOf: [twice(one), list(two)] },
+      1,
+      { one: list(two), two: text },
+      2_000,
+    ],
+    "anyOf around it": [twice(one), 0, { one: { anyOf: [isNull, two, two] }, two: text }, 2_000],
+    "a wrong anyOf around it": [
+      { anyOf: [twice(one), {}] },
+      0,
+      { one: { anyOf: [isNull, two, two] }, two: { ...text, pattern: "^x" } },
+      // The first wrong text ends each of the two lists.
+      1,
+    ],
+  };
+  for (const [name, [node, depth, $defs, expected, given]] of Object.entries(cases)) {
+    const schema = { ...object({ a: node }), $defs };
+    assert.equal(checkSchema(schema), null, name);
+    const a = given ?? answer(depth);
+    let count = 0;
+    const { set } = Map.prototype;
+    const mock = t.mock.method(Map.prototype, "set", function (key, value) {
+      if (value === null || value.text || value.inner) count++;
+      return set.call(this, key, value);
+    });
+    const problem = checkValue(schema, { a });
+    mock.mock.restore();
+    assert.equal(problem, null, name);
+    assert.equal(count, expected, name);
+  }
+});
+
+test("an anyOf with many options is searched once for equal values", () => {
+  const options = Array.from({ length: 500 }, (_, index) => index);
+  for (const [name, valueOf] of [
+    ["texts", (index) => `C${index}`],
+    ["numbers", (index) => index],
+    ["null", (index) => (index < 499 ? index : null)],
+    ["true", (index) => (index < 499 ? index : true)],
+  ]) {
+    const code = { anyOf: options.map((index) => ({ const: valueOf(index), description: "d" })) };
+    // Most rows have the last value.
+    const rows = Array.from({ length: 200_000 }, (_, id) => ({
+      id,
+      code: valueOf(id % 10 ? 499 : id % 500),
+    }));
+    const row = object({ id: { type: "integer" }, code });
+    const begin = performance.now();
+    assert.equal(checkValue(object({ a: { type: "array", items: row } }), { a: rows }), null, name);
+    assert.ok(performance.now() - begin < 900, name);
+  }
+});
+
+test("long texts that differ only at the end do not hold the check", () => {
+  // Node.js can find such texts in a Map only by comparing each with each.
+  const texts = Array.from(
+    { length: 480 },
+    (_, index) => `${"a".repeat(16_390)}${index % 2 ? "ł" : "l"}${1_000 + index}`,
+  );
+  const uses = Array.from({ length: 20 }, (_, index) =>
+    object({ l: { type: "array", items: { $ref: "#/$defs/d" } }, kind: { const: index } }),
+  );
+  const answer = { a: { l: texts, kind: 19 } };
+  const check = (d) => checkValue({ ...object({ a: { anyOf: uses } }), $defs: { d } }, answer);
+  let begin = performance.now();
+  assert.equal(check({ type: "string" }), null);
+  // Only the list is remembered. The search for a text there is not a reason to remember it.
+  answer.a.l = [Array.from({ length: 20 }, () => 1), ...texts];
+  assert.equal(check({ type: ["string", "array"], items: { type: "integer" } }), null);
+  assert.ok(performance.now() - begin < 500);
+  // Here the text that is found last is looked up very often. This ends after about a second.
+  const ref = { $ref: "#/$defs/d" };
+  const schema = {
+    ...object({
+      all: { type: "array", items: { anyOf: [ref, {}] } },
+      first: { anyOf: [...Array.from({ length: 40_000 }, () => ref), {}] },
+    }),
+    $defs: { d: { type: "string", minLength: 17_000 } },
+  };
+  begin = performance.now();
+  assert.match(checkValue(schema, { all: texts, first: texts[0] }), /too much work/);
+  assert.ok(performance.now() - begin < 2_500);
+});
+
+test("no search for a long text starts after the time is over", (t) => {
+  const text = "a".repeat(16_384);
+  const ref = { $ref: "#/$defs/d" };
+  const schema = {
+    ...object({ a: { anyOf: [ref, ref, ref, ref, ref, ref, {}] } }),
+    $defs: { d: { type: "string", minLength: 17_000 } },
+  };
+  assert.equal(checkValue(schema, { a: text }), null);
+  const { get } = Map.prototype;
+  const now = performance.now.bind(performance);
+  let later = 0;
+  let searches = 0;
+  t.mock.method(performance, "now", () => now() + later);
+  t.mock.method(Map.prototype, "get", function (key) {
+    if (key === text) {
+      searches++;
+      later += 600;
+    }
+    return get.call(this, key);
+  });
+  assert.match(checkValue(schema, { a: text }), /too much work/);
+  assert.ok(searches <= 3, `${searches} searches`);
+});
+
 test("no pattern starts after the time is over", (t) => {
   const { test: search } = RegExp.prototype;
   const now = performance.now.bind(performance);
@@ -560,6 +711,47 @@ test("a private text inside of a name that is JSON is hidden", async (t) => {
       assert.match(failure.message, /#: "\[removed\]" is missing/);
     }
   }
+});
+
+test("a private text that goes over any parts of the message is hidden", async (t) => {
+  const { record } = testFolder(t);
+  const schema = object({ good: { type: "integer" } });
+  const fixed = "The answer does not match the schema.";
+  const cases = {
+    "#/good: wrong type": fixed,
+    "schema. #/good": fixed,
+    "good: wrong type.": fixed,
+    "schema-mismatch: The answer": "[removed]",
+    [fixed]: "[removed]",
+    ": wrong ": fixed,
+    // The command prints these before every message, so to hide it would hide nothing.
+    "agent-ask": `${fixed} #/good: wrong type.`,
+    "schema-mismatch": `${fixed} #/good: wrong type.`,
+    // Short texts are hidden only where they are a whole name.
+    wrong: `${fixed} #/good: wrong type.`,
+  };
+  for (const [text, message] of Object.entries(cases)) {
+    process.env.PRIVATE_TEXT = text;
+    t.after(() => delete process.env.PRIVATE_TEXT);
+    for (const options of [{ question: text }, { question: "Is it?", passEnv: ["PRIVATE_TEXT"] }]) {
+      const adapter = standInAdapter({ record, output: '{"good":"x"}' });
+      const { failure } = await ask({ adapter, schema, ...options });
+      assert.deepEqual([failure.code, failure.message], ["schema-mismatch", message]);
+    }
+  }
+});
+
+test("a private text that is JSON and goes over parts of the message is hidden", async (t) => {
+  const { record } = testFolder(t);
+  const question = 'say "yes": wrong type';
+  // The name contains the first part of the question as JSON inside of JSON.
+  const name = JSON.stringify(JSON.stringify('say "yes').slice(1, -1)).slice(1, -1);
+  const { failure } = await ask({
+    adapter: standInAdapter({ record, output: JSON.stringify({ [`${name}\\\\\\"`]: "x" }) }),
+    question,
+    schema: object({ [`${name}\\\\\\"`]: { type: "integer" } }),
+  });
+  assert.equal(failure.message, "The answer does not match the schema.");
 });
 
 test("a private text that goes over several names is hidden", async (t) => {

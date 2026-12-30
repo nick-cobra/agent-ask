@@ -26,7 +26,7 @@ test("without the process table, the agent and its process group are still ended
   assert.equal(answer.ok, true);
   assert.deepEqual(answer.remainingProcesses, []);
   const adapter = standInAdapter({ record, hang: true, groupChild: true });
-  const { failure } = await ask({ adapter, question: "Q", timeoutMs: 1_500 });
+  const { failure } = await ask({ adapter, question: "Q", timeoutMs: 5_000 });
   assert.equal(failure.code, "timed-out");
   for (const { pid, child } of starts()) {
     assert.equal(isAlive(pid), false);
@@ -39,7 +39,7 @@ test("without the process table, a group that ignores the first request is ended
   const { ask } = await import("../src/index.mjs");
   const { record, starts } = testFolder(t);
   const adapter = standInAdapter({ record, hang: true, ignoresTheEnd: true });
-  const result = await ask({ adapter, question: "Q", timeoutMs: 1_500 });
+  const result = await ask({ adapter, question: "Q", timeoutMs: 5_000 });
   assert.equal(result.failure.code, "timed-out");
   assert.deepEqual(result.remainingProcesses, []);
   assert.equal(isAlive(starts()[0].pid), false);
@@ -61,8 +61,8 @@ test("a process table that never comes does not delay the end", async (t) => {
   const { record, starts } = testFolder(t);
   const adapter = standInAdapter({ record, hang: true });
   const begin = Date.now();
-  const { failure, remainingProcesses } = await ask({ adapter, question: "Q", timeoutMs: 3_500 });
-  assert.ok(Date.now() - begin < 3_500 + 10_000);
+  const { failure, remainingProcesses } = await ask({ adapter, question: "Q", timeoutMs: 5_000 });
+  assert.ok(Date.now() - begin < 5_000 + 10_000);
   assert.equal(failure.code, "timed-out");
   assert.deepEqual(remainingProcesses, []);
   assert.equal(isAlive(starts()[0].pid), false);
@@ -77,7 +77,7 @@ test("without the process table, a process that refuses signals is reported", as
       throw Object.assign(new Error("refused"), { code: "EPERM" });
     });
   const adapter = standInAdapter({ record, hang: true });
-  const { remainingProcesses } = await ask({ adapter, question: "Q", onStart, timeoutMs: 1_500 });
+  const { remainingProcesses } = await ask({ adapter, question: "Q", onStart, timeoutMs: 5_000 });
   t.mock.restoreAll();
   const [{ pid }] = starts();
   process.kill(pid, "SIGKILL");

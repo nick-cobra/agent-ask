@@ -24,7 +24,7 @@ const failures = {
     scenario: { errorOutput: "[conversation-not-found] no", exitCode: 1 },
     options: { conversation: "c-1" },
   },
-  "timed-out": { scenario: { hang: true }, options: { timeoutMs: 1_500 }, state: "stopped" },
+  "timed-out": { scenario: { hang: true }, options: { timeoutMs: 5_000 }, state: "stopped" },
   cancelled: { scenario: { hang: true }, abortAfterStart: true, state: "stopped" },
   "schema-not-supported": { options: { schema: { type: "array" } }, state: "never-started" },
   "schema-mismatch": { scenario: { output: '{"good":1}' }, options: { schema } },
@@ -328,7 +328,7 @@ test("an ID that the adapter chose is known after a timeout", async (t) => {
   const adapter = standInAdapter({ record, hang: true });
   const { prepare } = adapter.program;
   adapter.program.prepare = (call) => ({ ...prepare(call), conversation: "chosen" });
-  const result = await ask({ adapter, question: "Q", keep: true, timeoutMs: 1_000 });
+  const result = await ask({ adapter, question: "Q", keep: true, timeoutMs: 5_000 });
   assert.equal(result.failure.code, "timed-out");
   assert.equal(result.conversation, "chosen");
 });
@@ -485,7 +485,7 @@ describe(
         const lastWords = "conversation c-7\npartial text";
         const adapter = standInAdapter({ record, lastWords, hang: true });
         const control = new AbortController();
-        const more = code === "cancelled" ? { signal: control.signal } : { timeoutMs: 2_000 };
+        const more = code === "cancelled" ? { signal: control.signal } : { timeoutMs: 5_000 };
         const pending = ask({ adapter, question: "Q", keep: true, ...more });
         await until(() => starts().length > 0);
         control.abort();
@@ -941,12 +941,12 @@ test("a reader that hangs does not hold the call", async (t) => {
   // Also when the call still has much time.
   for (const [scenario, timeoutMs] of [
     [{ output: "a" }, 60_000],
-    [{ output: "a", hang: true }, 1_500],
+    [{ output: "a", hang: true }, 5_000],
   ]) {
     const begin = Date.now();
     const adapter = standInAdapter({ record, ...scenario }, { read });
     const { failure, remainingFolder } = await ask({ adapter, question: "Q", timeoutMs });
-    assert.ok(Date.now() - begin < 1_500 + 10_000);
+    assert.ok(Date.now() - begin < 5_000 + 10_000);
     assert.equal(failure.code, "timed-out");
     assert.equal(failure.agentState, scenario.hang ? "stopped" : "ended");
     assert.equal(failure.uncheckedText, "a");

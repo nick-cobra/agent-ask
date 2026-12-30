@@ -30,9 +30,11 @@ const REFERENCE = /^#\/\$defs\/([^/~%]+)$/;
 // Definitions that branch and refer to each other can multiply the work without an end.
 const MAX_CHECK_MS = 1_000;
 const WORK_BETWEEN_LOOKS = 10_000;
-const SMALL_WORK = 50;
-// A pattern can take long also for a short text, so the time is looked at before each one.
-const PATTERN_WORK = WORK_BETWEEN_LOOKS + 1;
+const SMALL_WORK = 10;
+// For work that can take long in one piece: the time is looked at before each piece.
+const LOOK_NOW = WORK_BETWEEN_LOOKS + 1;
+// Node.js finds a longer text in a Map only by its length.
+const LONGEST_HASHED_TEXT = 16_383;
 const MAX_SCHEMA_LENGTH = 1024 * 1024;
 
 const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -279,10 +281,51 @@ function sizeOf(value) {
   return typeof value === "string" ? 1 + value.length : 1;
 }
 
-function countCharacters(text) {
+const isLong = (text) => text.length > LONGEST_HASHED_TEXT;
+
+/** Counts up to a limit. */
+function countCharacters(text, limit) {
   let count = 0;
-  for (const _ of text) count++;
+  if (limit > 0) for (const _ of text) if (++count >= limit) break;
   return count;
+}
+
+/**
+ * `targets` has the schema behind each reference, also through other references.
+ * `shared` has each definition that more than one place of the schema uses.
+ */
+function readDefinitions(schema) {
+  const targets = new Map();
+  const shared = new Set();
+  const definitions = Object.entries(schema.$defs ?? {});
+  if (definitions.length === 0) return { targets, shared };
+  const own = new Map(definitions.map(([name, node]) => [`#/$defs/${name}`, node]));
+  for (const start of own.keys()) {
+    const path = [];
+    let reference = start;
+    while (!targets.has(reference) && has(own.get(reference), "$ref")) {
+      path.push(reference);
+      reference = own.get(reference).$ref;
+    }
+    const target = targets.get(reference) ?? own.get(reference);
+    for (const name of [...path, reference]) targets.set(name, target);
+  }
+  const used = new Set();
+  // A definition that is only a reference is not a place of its own.
+  const left = [schema, ...own.values()].filter((node) => !has(node, "$ref"));
+  while (left.length > 0) {
+    const node = left.pop();
+    if (has(node, "$ref")) {
+      const target = targets.get(node.$ref);
+      if (used.has(target)) shared.add(target);
+      used.add(target);
+      continue;
+    }
+    for (const child of Object.values(node.properties ?? {})) left.push(child);
+    for (const child of node.anyOf ?? []) left.push(child);
+    if (has(node, "items")) left.push(node.items);
+  }
+  return { targets, shared };
 }
 
 /** Returns where the value breaks a schema that `checkSchema` accepted, or null. */
@@ -300,54 +343,69 @@ export function checkValue(schema, value, show = (name) => name) {
     }
     return isLate;
   };
-  // References and "anyOf" are followed in loops, so only the depth of the value counts.
-  const resolve = (node) => {
-    let found = node;
-    while (has(found, "$ref") && !spend(1)) found = schema.$defs[REFERENCE.exec(found.$ref)[1]];
-    return found;
-  };
-  // Work multiplies where several ways lead to the same schema: at a definition, and at
-  // an "anyOf" that contains one. So these results are remembered.
+  const { targets, shared } = readDefinitions(schema);
+  const resolve = (node) => (has(node, "$ref") ? targets.get(node.$ref) : node);
+  // Work multiplies where several places use the same definition, so its results are
+  // remembered. An answer can also have the same simple value very often, for example null
+  // or one of the texts that an "anyOf" lists. Looking up a result costs as much as a small
+  // check. What contains a remembered part costs little again, so this work does not count.
   const results = new Map();
-  const recall = (node, item) => results.get(node)?.get(item);
-  const remember = (node, item, problem) => {
+  let remembered = 0;
+  const newWork = () => work - remembered;
+  const recall = (node, item) => {
+    const known = results.get(node);
+    if (!known) return undefined;
+    // Long texts are found only by comparing them with each other.
+    spend(typeof item === "string" && isLong(item) ? LOOK_NOW : 1);
+    return known.get(item);
+  };
+  const isSimple = (item) =>
+    typeof item === "string" ? !isLong(item) : item === null || typeof item !== "object";
+  const canComeAgain = (node, item) => shared.has(node) || (has(node, "anyOf") && isSimple(item));
+  const remember = (node, item, problem, before) => {
+    if (newWork() - before <= SMALL_WORK || !canComeAgain(node, item)) return;
     if (!results.has(node)) results.set(node, new Map());
     results.get(node).set(item, problem);
+    remembered = work - before;
   };
-  /** Looks for a way through every "anyOf", on which each schema fits. */
+  /**
+   * Checks a value, and looks for a way through every "anyOf" on which each schema fits.
+   * This is a loop, so only the depth of the value counts.
+   */
   const visit = (given, item) => {
-    const top = resolve(given);
+    let node = resolve(given);
+    if (!has(node, "anyOf") && !shared.has(node)) return check(node, item);
     // Every "anyOf" on the way to `node`, with the number of its next option.
     const way = [];
-    let node = top;
     while (true) {
-      if (spend(1)) return wrong("");
+      if (isLate) return wrong("");
       let problem = recall(node, item);
+      const before = newWork();
+      let isOpen = false;
       if (problem === undefined) {
-        const before = work;
         problem = check(node, item);
-        if (!problem && has(node, "anyOf")) {
-          // This is right only until a way is found.
-          remember(node, item, wrong('matches no schema in "anyOf"'));
-          way.push({ node, next: 0 });
-        } else {
-          // Remembering costs more than a small check.
-          if (work - before > SMALL_WORK) remember(node, item, problem);
-          if (!problem) break;
-        }
-      } else if (!problem) break;
+        isOpen = !problem && has(node, "anyOf");
+        if (isOpen) way.push({ node, before, next: 0 });
+        else remember(node, item, problem, before);
+      }
+      if (!problem && !isOpen) {
+        for (const right of way.reverse()) remember(right.node, item, null, right.before);
+        return null;
+      }
       if (way.length === 0) return problem;
-      while (way.length > 0 && way.at(-1).next === way.at(-1).node.anyOf.length) way.pop();
-      if (way.length === 0) return recall(top, item);
+      while (way.at(-1).next === way.at(-1).node.anyOf.length) {
+        const last = way.pop();
+        problem = wrong('matches no schema in "anyOf"');
+        remember(last.node, item, problem, last.before);
+        if (way.length === 0) return problem;
+      }
       const last = way.at(-1);
       node = resolve(last.node.anyOf[last.next++]);
     }
-    for (const { node: right } of way) remember(right, item, null);
-    return null;
   };
   /** Everything but the "anyOf" of the schema itself. */
   const check = (node, item) => {
-    if (spend(sizeOf(item))) return wrong("");
+    if (spend(1)) return wrong("");
 
     const type = typeOf(item);
     if (has(node, "type")) {
@@ -361,11 +419,15 @@ export function checkValue(schema, value, show = (name) => name) {
     }
     if (has(node, "const") && !same(node.const, item, spend)) return wrong('not the "const" value');
     if (type === "string") {
-      const length = has(node, "minLength") || has(node, "maxLength") ? countCharacters(item) : 0;
-      if (length < (node.minLength ?? 0)) return wrong('shorter than "minLength"');
-      if (length > (node.maxLength ?? Infinity)) return wrong('longer than "maxLength"');
+      const { minLength = 0, maxLength = Infinity } = node;
+      // More characters than this say nothing new.
+      const enough = Math.max(minLength, maxLength === Infinity ? 0 : maxLength + 1);
+      if (spend(Math.min(enough, item.length))) return wrong("");
+      const length = countCharacters(item, enough);
+      if (length < minLength) return wrong('shorter than "minLength"');
+      if (length > maxLength) return wrong('longer than "maxLength"');
       if (has(node, "pattern")) {
-        if (spend(PATTERN_WORK)) return wrong("");
+        if (spend(LOOK_NOW)) return wrong("");
         const isRight = fits(node.pattern, item);
         if (isRight === null) return wrong('too long to compare with "pattern"');
         if (!isRight) return wrong('does not match "pattern"');

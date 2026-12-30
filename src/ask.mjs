@@ -4,7 +4,14 @@ import { join } from "node:path";
 import { checkAdapter, WrongUse } from "./adapter.mjs";
 import { readTextFile } from "./file.mjs";
 import { fileIdentity, findProgram, runProgram } from "./process.mjs";
-import { cleanError, failure, failureCodes, hasPrivateText, nameHider } from "./result.mjs";
+import {
+  cleanError,
+  cleanMessage,
+  failure,
+  failureCodes,
+  hasPrivateText,
+  nameHider,
+} from "./result.mjs";
 import { checkSchema, checkValue, readSchema } from "./schema.mjs";
 
 const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
@@ -386,13 +393,11 @@ export async function ask(input) {
       conversation: !isOwn && isPrivate(conversation) ? null : conversation,
     };
   };
-  const fail = (code, { detail, ...more } = {}) => ({
-    ...result,
-    ...reported(),
-    ok: false,
-    answer: null,
-    failure: failure(code, { detail, ...more }),
-  });
+  const fail = (code, { detail, ...more } = {}) => {
+    const problem = failure(code, { detail, ...more });
+    problem.message = cleanMessage(problem, secrets);
+    return { ...result, ...reported(), ok: false, answer: null, failure: problem };
+  };
 
   if (signal?.aborted) return fail("cancelled");
   const unsupported = unsupportedOption(adapter.supports, options);
