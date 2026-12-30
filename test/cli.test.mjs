@@ -168,6 +168,20 @@ test("a short value above the last line of the error does not hide that line", (
   assert.equal(cleanError("the reason\nab\ncd", secrets), "");
 });
 
+test("an instruction file that is a pipe is refused and not waited for", (t) => {
+  const { folder, record } = testFolder(t);
+  const pipe = join(folder, "pipe");
+  spawnSync("mkfifo", [pipe]);
+  const args = ["--adapter", adapterFile(folder, { record }), "--instructions", pipe, "Q"];
+  assert.equal(run(args).status, 2);
+});
+
+test("two private texts that overlap are both removed", () => {
+  const values = ["SHAREDLINE\nsecret"];
+  const secrets = { question: "start\nSHAREDLINE", instructions: [], values };
+  assert.equal(cleanError("start\nSHAREDLINE\nsecret", secrets), "[removed]");
+});
+
 test("a private text that the limit of the error output cuts is not shown", async (t) => {
   const { record } = testFolder(t);
   process.env.AGENT_ASK_PRIVATE = "s".repeat(200);

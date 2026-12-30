@@ -37,31 +37,55 @@ const MAX_ERROR_LENGTH = 500;
 // An agent often prints its input as JSON, where some characters look different.
 const formsOf = (text) => [text, JSON.stringify(text).slice(1, -1)];
 
-/** Every private text, as whole texts and as the lines of longer ones. */
+/** Every private text: the whole texts, and the lines of longer ones. */
 function privateTexts({ question, instructions, values }) {
-  const whole = [question, ...values].flatMap((item) => [item, item.trim()]).filter(Boolean);
-  const parts = [question, ...instructions, ...values]
+  const whole = [question, ...values].flatMap((item) => [item, item.trim()]);
+  const lines = [question, ...instructions, ...values]
     .flatMap((item) => item.split(/\r?\n/))
-    .flatMap((item) => [item, item.trim()]);
-  return {
-    whole,
-    short: whole.filter((item) => item.length < LONG_ENOUGH).flatMap(formsOf),
-    long: [...whole, ...parts].filter((item) => item.length >= LONG_ENOUGH).flatMap(formsOf),
-  };
+    .flatMap((item) => [item, item.trim()])
+    .filter((item) => item.length >= LONG_ENOUGH);
+  return [...new Set([...whole, ...lines].filter(Boolean).flatMap(formsOf))];
 }
+
+/** Every place of a private text, also when two of them overlap. */
+function findPrivateText(text, secrets) {
+  return privateTexts(secrets).flatMap((form) => {
+    const found = [];
+    for (let at = text.indexOf(form); at !== -1; at = text.indexOf(form, at + 1)) {
+      found.push({ from: at, to: at + form.length });
+    }
+    return found;
+  });
+}
+
+function removePlaces(text, places) {
+  let result = "";
+  let done = 0;
+  for (const { from, to } of places.sort((a, b) => a.from - b.from)) {
+    if (from >= done) result += `${text.slice(done, from)}[removed]`;
+    done = Math.max(done, to);
+  }
+  return result + text.slice(done);
+}
+
+const isShort = ({ from, to }) => to - from < LONG_ENOUGH;
 
 export function hasPrivateText(text, secrets) {
-  const { short, long } = privateTexts(secrets);
-  return [...short, ...long].some((form) => text.includes(form));
+  return findPrivateText(text, secrets).length > 0;
 }
 
-export function removeLongPrivateText(text, secrets) {
-  // Longest first, so a part never destroys a longer text that contains it.
-  const forms = [...new Set(privateTexts(secrets).long)].sort((a, b) => b.length - a.length);
-  return forms.reduce((rest, form) => rest.replaceAll(form, "[removed]"), text);
+/**
+ * Removes private text from a message about a schema. A short text is removed
+ * only where it is a whole name, because the rest of the message must stay clear.
+ */
+export function cleanDetail(text, secrets) {
+  const isName = ({ from, to }) => /[/"]/.test(text[from - 1]) && /[/":]/.test(text[to] ?? ":");
+  const places = findPrivateText(text, secrets);
+  return removePlaces(
+    text,
+    places.filter((place) => !isShort(place) || isName(place)),
+  );
 }
-
-const lastLine = (text) => text.split(/\r?\n/).findLast((line) => line.trim() !== "") ?? "";
 
 /**
  * Removes the question, passed values and longer lines of the question and the
@@ -69,17 +93,14 @@ const lastLine = (text) => text.split(/\r?\n/).findLast((line) => line.trim() !=
  * a text that is too short to replace is in that line.
  */
 export function cleanError(text, secrets) {
-  const { whole, short } = privateTexts(secrets);
-  const original = String(text ?? "").trimEnd();
-  const line = lastLine(original);
-  if (short.some((form) => line.includes(form))) return "";
-  // A text with several lines must go before the last line is chosen.
-  let rest = original;
-  for (const item of whole.filter((item) => item.includes("\n"))) {
-    const end = original.lastIndexOf(item) + item.length;
-    const isInLastLine = original.includes(item) && end > original.length - line.length;
-    if (item.length < LONG_ENOUGH && isInLastLine) return "";
-    rest = rest.replaceAll(item, "[removed]");
-  }
-  return removeLongPrivateText(lastLine(rest), secrets).trim().slice(0, MAX_ERROR_LENGTH);
+  const all = String(text ?? "").trimEnd();
+  const start = all.lastIndexOf("\n") + 1;
+  // A private text with several lines can begin above the last line.
+  const places = findPrivateText(all, secrets).filter(({ to }) => to > start);
+  if (places.some(isShort)) return "";
+  const inLine = places.map(({ from, to }) => ({
+    from: Math.max(from - start, 0),
+    to: to - start,
+  }));
+  return removePlaces(all.slice(start), inLine).trim().slice(0, MAX_ERROR_LENGTH);
 }

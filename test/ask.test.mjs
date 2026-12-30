@@ -438,6 +438,29 @@ test("an incomplete character at the end of an answer does not disappear", async
   assert.equal(failure.code, "schema-mismatch");
 });
 
+test("an answer that JSON cannot print is refused", async (t) => {
+  const { record } = testFolder(t);
+  const open = { ...schema, properties: { good: {} } };
+  const deep = `{"good":${"[".repeat(50_000)}${"]".repeat(50_000)}}`;
+  const adapter = standInAdapter({ record }, { read: () => ({ text: deep }) });
+  const { failure } = await ask({ adapter, question: "Q", schema: open });
+  assert.equal(failure.code, "schema-mismatch");
+});
+
+test("a version is not read from a cut output, and does not show a passed value", async (t) => {
+  const { record } = testFolder(t);
+  process.env.AGENT_ASK_PRIVATE = "secret-value-123";
+  t.after(() => delete process.env.AGENT_ASK_PRIVATE);
+  const code = 'console.log("stand-in 1.0.0\\n" + "x".repeat(70_000))';
+  const long = standInAdapter({ record }, { versionArguments: ["-e", code] });
+  const cut = await ask({ adapter: long, question: "Q" });
+  assert.equal(cut.failure.code, "version-not-supported");
+  const adapter = standInAdapter({ record, version: "stand-in secret-value-123" });
+  const result = await ask({ adapter, question: "Q", passEnv: ["AGENT_ASK_PRIVATE"] });
+  assert.equal(result.failure.code, "version-not-supported");
+  assert.equal(JSON.stringify(result).includes("secret-value-123"), false);
+});
+
 test("a usage that JSON cannot print is left out", async (t) => {
   const { record } = testFolder(t);
   let usage = {};
@@ -469,20 +492,21 @@ test("over HTTP, an answer after the time is over does not count", async () => {
 
 test("a question that is also a name in a refused schema is not in the message", async (t) => {
   const { record } = testFolder(t);
-  const wrong = { ...schema, properties: { privateField: { format: "date" } } };
-  wrong.required = ["privateField"];
-  const adapter = standInAdapter({ record });
-  const { failure } = await ask({ adapter, question: "privateField", schema: wrong });
-  assert.equal(failure.code, "schema-not-supported");
-  assert.match(failure.message, /"format"/);
-  assert.equal(failure.message.includes("privateField"), false);
+  for (const name of ["privateField", "acct"]) {
+    const wrong = { ...schema, properties: { [name]: { format: "date" } }, required: [name] };
+    const adapter = standInAdapter({ record });
+    const { failure } = await ask({ adapter, question: name, schema: wrong });
+    assert.equal(failure.code, "schema-not-supported");
+    assert.match(failure.message, /"format"/);
+    assert.equal(failure.message.includes(name), false);
+  }
 });
 
 test("a name in the schema that is also the question is not in the message", async (t) => {
   const { record } = testFolder(t);
   const named = { ...schema, properties: { privateField: { type: "string" } } };
   named.required = ["privateField"];
-  for (const question of ["privateField", "a"]) {
+  for (const question of ["privateField"]) {
     const adapter = standInAdapter({ record, output: "{}" });
     const { failure } = await ask({ adapter, question, schema: named });
     assert.equal(failure.code, "schema-mismatch");

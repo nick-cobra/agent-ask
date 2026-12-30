@@ -4,13 +4,7 @@ import { join } from "node:path";
 import { checkAdapter, WrongUse } from "./adapter.mjs";
 import { readTextFile } from "./file.mjs";
 import { fileIdentity, findProgram, runProgram } from "./process.mjs";
-import {
-  cleanError,
-  failure,
-  failureCodes,
-  hasPrivateText,
-  removeLongPrivateText,
-} from "./result.mjs";
+import { cleanDetail, cleanError, failure, failureCodes, hasPrivateText } from "./result.mjs";
 import { checkSchema, checkValue } from "./schema.mjs";
 
 const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
@@ -189,7 +183,8 @@ async function findAgent(program, { environment, cwd, signal, deadline }) {
   if (run.stopped === "cancelled" || run.stopped === "timed-out") {
     return refused(run.stopped, { remaining });
   }
-  const version = run.exitCode === 0 ? readVersion(program, run.stdout) : null;
+  // A cut output could hide the part that shows another version.
+  const version = run.exitCode === 0 && !run.stopped ? readVersion(program, run.stdout) : null;
   if (!version) {
     return refused("version-not-supported", { detail: "It could not be read.", remaining });
   }
@@ -328,8 +323,21 @@ export async function ask(input) {
     remainingFolder: null,
     failure: null,
   };
+  // After a failure, private text of the agent is only in the unchecked text.
+  const reported = () => {
+    const isPrivate = (value) => hasPrivateText(JSON.stringify(value), secrets);
+    const { answeredModel, agentVersion, usage, conversation } = result;
+    const isOwn = conversation === options.conversation;
+    return {
+      answeredModel: isPrivate(answeredModel) ? "not reported" : answeredModel,
+      agentVersion: isPrivate(agentVersion) ? null : agentVersion,
+      usage: isPrivate(usage) ? null : usage,
+      conversation: !isOwn && isPrivate(conversation) ? null : conversation,
+    };
+  };
   const fail = (code, { detail, ...more } = {}) => ({
     ...result,
+    ...reported(),
     ok: false,
     answer: null,
     failure: failure(code, { detail, ...more }),
@@ -340,8 +348,7 @@ export async function ask(input) {
   if (options.schema !== undefined) {
     const problem = checkSchema(options.schema);
     if (problem) {
-      const detail = removeLongPrivateText(problem, secrets);
-      return fail("schema-not-supported", { detail });
+      return fail("schema-not-supported", { detail: cleanDetail(problem, secrets) });
     }
   }
   if (signal?.aborted) return fail("cancelled");
@@ -384,16 +391,9 @@ export async function ask(input) {
   const { text, cut } = limitText(outcome.text ?? "");
   const verdict = judge(run, { text, cut, options });
   if (verdict.code) {
-    // After a failure, private text is only in the unchecked text.
-    if (hasPrivateText(result.answeredModel, secrets)) result.answeredModel = "not reported";
-    for (const name of ["agentVersion", "conversation"]) {
-      const isOwn = result[name] === options[name];
-      if (!isOwn && hasPrivateText(result[name] ?? "", secrets)) result[name] = null;
-    }
-    if (hasPrivateText(JSON.stringify(result.usage), secrets)) result.usage = null;
     return fail(verdict.code, {
       // It can name a part of the schema that is also private text.
-      detail: verdict.detail && cleanError(verdict.detail, secrets),
+      detail: verdict.detail && cleanDetail(verdict.detail, secrets),
       agentState: run.agentState,
       agentError: cleanError(outcome.error?.text, secrets),
       uncheckedText: text,
@@ -438,6 +438,7 @@ function judge({ code, outcome }, { text, cut, options }) {
   }
   if (!finite)
     return { code: "schema-mismatch", detail: "It contains a number that is too large." };
+  if (!isPrintable(answer)) return { code: "schema-mismatch", detail: "#: nested too deeply" };
   const problem = checkValue(options.schema, answer);
   return problem ? { code: "schema-mismatch", detail: problem } : { answer };
 }

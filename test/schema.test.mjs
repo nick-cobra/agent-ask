@@ -80,13 +80,23 @@ test("a name of a definition can have any character that needs no escape", () =>
   }
 });
 
-test("definitions that multiply the work end with a clear result", () => {
+test("definitions that multiply the work are checked quickly", () => {
   const next = { type: "array", items: { anyOf: [{ $ref: "#/$defs/n" }, { $ref: "#/$defs/n" }] } };
   const branching = { ...object({ a: { $ref: "#/$defs/n" } }), $defs: { n: next } };
   let a = 1;
   for (let depth = 0; depth < 60; depth++) a = [a];
   assert.equal(checkSchema(branching), null);
-  assert.match(checkValue(branching, { a }), /too much work/);
+  assert.match(checkValue(branching, { a }), /#\/a/);
+  // A right answer behind such a branch is still found.
+  branching.properties.a = { anyOf: [{ $ref: "#/$defs/n" }, {}] };
+  assert.equal(checkValue(branching, { a }), null);
+});
+
+test("a check that takes too long ends with a clear result", (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => (now += 600));
+  const list = object({ a: { type: "array", items: { type: "integer" } } });
+  assert.match(checkValue(list, { a: Array(30_000).fill(0) }), /too much work/);
 });
 
 test("an answer with a million small parts is accepted", () => {

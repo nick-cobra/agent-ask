@@ -206,7 +206,16 @@ export function checkValue(schema, value) {
   const within = (key, problem) =>
     problem && { place: `/${key}${problem.place}`, text: problem.text };
   const wrong = (text) => ({ place: "", text });
+  // The same part can be reached through many branches. It is checked once.
+  const results = new Map();
   const visit = (node, item) => {
+    if (typeof item !== "object" || item === null) return check(node, item);
+    if (!results.has(node)) results.set(node, new Map());
+    const known = results.get(node);
+    if (!known.has(item)) known.set(item, check(node, item));
+    return known.get(item);
+  };
+  const check = (node, item) => {
     // Asking for the time is slow, so it follows the amount of work.
     work += typeof item === "string" ? item.length : 1;
     if (work > WORK_BETWEEN_LOOKS) {

@@ -168,7 +168,8 @@ async function endFamily(family) {
     }
     await wait(POLL_MS);
   }
-  return left;
+  // The last signal can have worked after the last look.
+  return left.filter((pid) => exists(pid) || (pid === family.root && family.hasGroup()));
 }
 
 /** Keeps the first `limit` bytes of a stream and says when there were more. */

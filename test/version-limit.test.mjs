@@ -53,7 +53,7 @@ test("the time for finding the program is a part of these 20 seconds", async (t)
 });
 
 test("a start of the agent that takes too long does not send the question", async (t) => {
-  const { record, starts } = testFolder(t);
+  const { record } = testFolder(t);
   const adapter = standInAdapter({ record });
   const { prepare } = adapter.program;
   const { spawn } = childProcess;
@@ -64,11 +64,13 @@ test("a start of the agent that takes too long does not send the question", asyn
     t.mock.method(childProcess, "spawn", (...args) => {
       const child = spawn(...args);
       child.prependOnceListener("spawn", () => (later = 60_000));
+      sent = t.mock.method(child.stdin, "end");
       return child;
     });
     syncBuiltinESMExports();
     return prepare(call);
   };
+  let sent;
   let started = false;
   const onStart = () => (started = true);
   const { failure } = await ask({ adapter, question: "Q", timeoutMs: 30_000, onStart });
@@ -76,5 +78,5 @@ test("a start of the agent that takes too long does not send the question", asyn
   syncBuiltinESMExports();
   assert.equal(failure.code, "timed-out");
   assert.equal(started, false);
-  assert.ok(starts().every(({ question }) => question === ""));
+  assert.equal(sent.mock.callCount(), 0);
 });
