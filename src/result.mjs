@@ -66,7 +66,7 @@ function listPrivateTexts({ question, instructions, values }) {
  * two of them overlap. Null when the search takes longer than the limit, because
  * a question can have very many lines.
  */
-function findPrivateText(text, secrets, { start = 0, limit = Infinity } = {}) {
+function findPrivateText(text, secrets, { start = 0, limit }) {
   const end = performance.now() + limit;
   const found = [];
   for (const { form, isShort } of privateTexts(secrets)) {
@@ -107,9 +107,13 @@ export function nameHider({ question, values }) {
   return (name) => (hidden.has(name) ? "[removed]" : name);
 }
 
-/** Removes every longer private text from a message about a schema. */
+/**
+ * Removes every longer private text from a message about a schema. Returns nothing
+ * when the search takes too long.
+ */
 export function cleanDetail(text, secrets) {
-  const places = findPrivateText(text, secrets);
+  const places = findPrivateText(text, secrets, { limit: MAX_SEARCH_MS });
+  if (!places) return "";
   return removePlaces(
     text,
     places.filter(({ isShort }) => !isShort),
@@ -142,5 +146,7 @@ export function cleanError(text, secrets) {
     from: Math.max(from - start, 0),
     to: to - start,
   }));
-  return removePlaces(all.slice(start, end), inLine).trim().slice(0, MAX_ERROR_LENGTH);
+  const line = removePlaces(all.slice(start, end), inLine).trim();
+  // Without half of a character that the limit cuts in two.
+  return line.slice(0, MAX_ERROR_LENGTH).replace(/[\ud800-\udbff]$/, "");
 }

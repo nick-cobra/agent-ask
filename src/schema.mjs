@@ -114,11 +114,12 @@ export function checkSchema(schema, show = (name) => name) {
         return `${place}: "required" must be a list of texts`;
       }
       if (isRepeated(required)) return `${place}: "required" names a property twice`;
-      const optional = names.find((name) => !required.includes(name));
+      const isRequired = new Set(required);
+      const optional = names.find((name) => !isRequired.has(name));
       if (optional !== undefined) {
         return `${place}: "${show(optional)}" must be in "required"; use null for a value that can be absent`;
       }
-      const unknown = required.find((name) => !names.includes(name));
+      const unknown = required.find((name) => !has(node.properties, name));
       if (unknown !== undefined)
         return `${place}: "required" names the unknown property "${show(unknown)}"`;
     } else {

@@ -380,6 +380,17 @@ test("a cancellation during the search for the program is not a missing program"
   assert.equal(failure.agentState, "never-started");
 });
 
+test("an emoji in an error text counts as one character and is not cut in two", async () => {
+  const { supports } = standInAdapter({});
+  const errorFor = async (question, text) => {
+    const adapter = { name: "a", supports, request: () => ({ error: { text } }) };
+    return (await ask({ adapter, question })).failure.agentError;
+  };
+  assert.equal(await errorFor("Q", `${"a".repeat(499)}😀`), "a".repeat(499));
+  assert.equal(await errorFor("😀😀😀😀", "no: 😀😀😀😀"), "");
+  assert.equal(await errorFor("😀".repeat(8), `no: ${"😀".repeat(8)}`), "no: [removed]");
+});
+
 test("a long log of the agent is not called a long answer", async (t) => {
   const { record, starts } = testFolder(t);
   const adapter = standInAdapter(
@@ -458,7 +469,7 @@ test("the check of a large answer has a limit of time, and a right one passes", 
   // The clock runs fast from the moment in which the answer is there.
   const read = () => {
     let now = performance.now();
-    t.mock.method(performance, "now", () => (now += 100));
+    t.mock.method(performance, "now", () => (now += 30));
     return { text };
   };
   const late = standInAdapter({ record }, { read });

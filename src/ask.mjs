@@ -373,6 +373,7 @@ export async function ask(input) {
     failure: failure(code, { detail, ...more }),
   });
 
+  if (signal?.aborted) return fail("cancelled");
   const unsupported = unsupportedOption(adapter.supports, options);
   if (unsupported) return fail("option-not-supported", { detail: `Option: ${unsupported}.` });
   if (options.schema !== undefined) {
@@ -381,7 +382,6 @@ export async function ask(input) {
       return fail("schema-not-supported", { detail: cleanDetail(problem, secrets) });
     }
   }
-  if (signal?.aborted) return fail("cancelled");
 
   const privateFolder = await realpath(await mkdtemp(join(tmpdir(), "agent-ask-")));
   const call = {

@@ -288,3 +288,23 @@ test("many names and a very long question do not delay the check of a schema", a
   assert.equal(failure.code, "schema-not-supported");
   assert.ok(performance.now() - begin < 5_000);
 });
+
+test("very many names, a very long name and very many lines do not delay a failure", async () => {
+  const names = Array.from({ length: 160_000 }, (_, index) => `name${index}`);
+  const shared = { type: "integer" };
+  const large = object(Object.fromEntries(names.map((name) => [name, shared])));
+  let begin = performance.now();
+  assert.equal(checkSchema(large), null);
+  assert.ok(performance.now() - begin < 5_000);
+
+  const lines = Array.from({ length: 20_000 }, (_, index) => `line ${index} of a long change`);
+  begin = performance.now();
+  const { failure } = await ask({
+    adapter: standInAdapter({}),
+    question: lines.join("\n"),
+    schema: object({ ["n".repeat(4 * 1024 * 1024)]: false }),
+  });
+  assert.ok(performance.now() - begin < 5_000);
+  assert.equal(failure.code, "schema-not-supported");
+  assert.ok(failure.message.length < 100);
+});
