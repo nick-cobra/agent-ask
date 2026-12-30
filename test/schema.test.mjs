@@ -318,19 +318,29 @@ test("a very long question does not hide why an answer was refused", async (t) =
     schema: object({ score: { type: "integer" } }),
   });
   assert.equal(failure.code, "schema-mismatch");
-  assert.match(failure.message, /#\/(score|\[removed\]): wrong type/);
+  assert.match(failure.message, /(#\/score|\[removed\]): wrong type/);
 });
 
-test("a long chain of definitions is checked quickly", () => {
-  const $defs = {};
-  for (let index = 0; index < 1_500; index++)
-    $defs[`d${index}`] = { $ref: `#/$defs/d${index + 1}` };
-  $defs.d1500 = { type: "integer" };
+test("a very long chain of definitions is checked quickly", () => {
+  const $defs = { d0: { type: "integer" } };
+  for (let index = 1; index < 20_000; index++)
+    $defs[`d${index}`] = { $ref: `#/$defs/d${index - 1}` };
   const begin = performance.now();
   assert.equal(checkSchema({ ...object({}), $defs }), null);
-  assert.ok(performance.now() - begin < 1_000);
-  $defs.d1500 = { anyOf: [{ type: "null" }, { $ref: "#/$defs/d7" }] };
-  assert.match(checkSchema({ ...object({}), $defs }), /leads back to itself/);
+  assert.ok(performance.now() - begin < 3_000);
+  $defs.d0 = { anyOf: [{ type: "null" }, { $ref: "#/$defs/d7" }] };
+  assert.match(checkSchema({ ...object({}), $defs }), /#\/\$defs\/d[0-7]: .* leads back to itself/);
+});
+
+test("a private text that goes over several names is hidden", async (t) => {
+  const { record } = testFolder(t);
+  const { failure } = await ask({
+    adapter: standInAdapter({ record, output: '{"billing":{"customerId":"x"}}' }),
+    question: "billing/customerId",
+    schema: object({ billing: object({ customerId: { type: "integer" } }) }),
+  });
+  assert.equal(failure.code, "schema-mismatch");
+  assert.match(failure.message, / \[removed\]: wrong type/);
 });
 
 test("only the JSON of a schema counts, up to 1 MB", async () => {
@@ -341,6 +351,7 @@ test("only the JSON of a schema counts, up to 1 MB", async () => {
   const cases = [
     [hidden, /unknown property "score"/],
     [circle, /not a JSON object/],
+    [object({ a: { const: JSON.parse("1e400") } }), /number that is too large/],
     [object({}, { title: "t".repeat(1024 * 1024) }), /longer than 1 MB/],
   ];
   for (const [schema, message] of cases) {

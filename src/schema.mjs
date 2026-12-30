@@ -49,18 +49,28 @@ const wrong = (text) => ({ place: "", text });
 const within = (key, problem) =>
   problem && { place: `/${key()}${problem.place}`, text: problem.text };
 
+/** Two names together can also be private text, so the complete place is shown the same way. */
+const message = ({ place, text }, show) => `${show(`#${place}`)}: ${text}`;
+
 /**
  * Turns a schema into plain JSON, which the caller cannot change later. Its size
  * is limited, because the checks take longer for a larger one.
  */
 export function readSchema(schema) {
   let text;
+  let isFinite = true;
+  const look = (_, value) => {
+    if (typeof value === "number") isFinite &&= Number.isFinite(value);
+    return value;
+  };
   try {
-    text = JSON.stringify(schema);
+    text = JSON.stringify(schema, look);
   } catch {
     // It contains itself, for example.
   }
   if (text === undefined) return { problem: "the schema is not a JSON object" };
+  // JSON has no such number and would silently make it null.
+  if (!isFinite) return { problem: "the schema contains a number that is too large" };
   if (text.length > MAX_SCHEMA_LENGTH) return { problem: "the schema is longer than 1 MB" };
   return { schema: JSON.parse(text) };
 }
@@ -179,7 +189,7 @@ export function checkSchema(schema, show = (name) => name) {
     if (loop !== null) {
       problem = within(() => `$defs/${show(loop)}`, wrong("$ref only leads back to itself"));
     }
-    return problem && `#${problem.place}: ${problem.text}`;
+    return problem && message(problem, show);
   });
 }
 
@@ -189,26 +199,34 @@ function directReferences(node) {
   return (node.anyOf ?? []).flatMap(directReferences);
 }
 
-/** "a" -> "b" -> "a" without going into a part of the value would never end. */
+/**
+ * "a" -> "b" -> "a" without going into a part of the value would never end. Removes
+ * every definition that leads only to removed ones, so that only loops and what
+ * leads into them are left. Returns a member of a loop, or null.
+ */
 function findLoop(definitions) {
-  const open = new Set();
-  const done = new Set();
-  const visit = (name) => {
-    if (done.has(name)) return null;
-    if (open.has(name)) return name;
-    open.add(name);
-    const loop = first(directReferences(definitions[name]));
-    done.add(name);
-    return loop;
-  };
-  const first = (names) => {
-    for (const name of names) {
-      const loop = visit(name);
-      if (loop !== null) return loop;
+  const names = Object.keys(definitions);
+  const references = new Map(names.map((name) => [name, directReferences(definitions[name])]));
+  const users = new Map(names.map((name) => [name, []]));
+  for (const [name, list] of references) for (const used of list) users.get(used).push(name);
+  const open = new Map(names.map((name) => [name, references.get(name).length]));
+  const removed = names.filter((name) => open.get(name) === 0);
+  // The list grows during the loop.
+  for (const name of removed) {
+    for (const user of users.get(name)) {
+      open.set(user, open.get(user) - 1);
+      if (open.get(user) === 0) removed.push(user);
     }
-    return null;
-  };
-  return first(Object.keys(definitions));
+  }
+  if (removed.length === names.length) return null;
+  const isLeft = (name) => open.get(name) > 0;
+  const seen = new Set();
+  let name = names.find(isLeft);
+  while (!seen.has(name)) {
+    seen.add(name);
+    name = references.get(name).find(isLeft);
+  }
+  return name;
 }
 
 function typeOf(value) {
@@ -314,6 +332,6 @@ export function checkValue(schema, value, show = (name) => name) {
   return withinStack(() => {
     const problem = visit(schema, value);
     if (isLate || performance.now() > end) return "#: too much work to check";
-    return problem && `#${problem.place}: ${problem.text}`;
+    return problem && message(problem, show);
   });
 }
