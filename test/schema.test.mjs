@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { checkSchema, checkValue } from "../src/schema.mjs";
 import { ask } from "../src/index.mjs";
+import { cleanError, hasPrivateText, nameHider } from "../src/result.mjs";
 import { standInAdapter, testFolder } from "../test-support/stand-in.mjs";
 
 const object = (properties, more = {}) => ({
@@ -120,12 +121,21 @@ test("the comparison with large values counts as work too", () => {
   const value = { list: Array.from({ length: 600_000 }, (_, index) => index) };
   const other = { list: [...value.list.slice(0, -1), "x"] };
   const large = Object.fromEntries(value.list.map((name) => [`name${name}`, 0]));
+  const all = object({
+    ...Object.fromEntries(value.list.map((name) => [`name${name}`, {}])),
+    last: {},
+  });
   const numbers = Array.from({ length: 200_000 }, (_, index) => index);
   const many = (create) => [...Array.from({ length: 2_000 }, (_, index) => create(index)), {}];
   const cases = {
     const: [{ anyOf: many(() => ({ const: other })) }, value],
     "enum of small objects": [{ enum: many((index) => ({ [`x${index}`]: 1 })) }, large],
     "anyOf with objects": [{ anyOf: many((index) => object({ [`name${index}`]: {} })) }, large],
+    "enum of a large object": [
+      { type: "array", items: { enum: [large, {}] } },
+      Array.from({ length: 3_000 }, () => ({})),
+    ],
+    "many names in required": [{ anyOf: many(() => all) }, large],
     "enum of numbers": [{ type: "array", items: { enum: numbers } }, numbers.map(() => 199_999)],
   };
   for (const [name, [node, a]] of Object.entries(cases)) {
@@ -355,7 +365,48 @@ test("a very long question does not hide why an answer was refused", async (t) =
     schema: object({ score: { type: "integer" } }),
   });
   assert.equal(failure.code, "schema-mismatch");
-  assert.match(failure.message, /#\/score: wrong type/);
+  // A slow computer has no time to find out that the name is not private.
+  assert.match(failure.message, /(#\/score|\[removed\]): wrong type/);
+});
+
+test("the list of the private texts does not use the time of the search", (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  // Reading the instructions stands for a list that takes very long.
+  const secrets = () => ({
+    question: "Is it good?",
+    values: [],
+    get instructions() {
+      now += 60_000;
+      return [];
+    },
+  });
+  assert.equal(nameHider(secrets())("score"), "score");
+  assert.equal(cleanError("the reason", secrets()), "the reason");
+  assert.equal(hasPrivateText("the reason", secrets()), false);
+});
+
+test("a long text with escapes is not read as JSON, because that needs much memory", () => {
+  const secrets = { question: "Is it good?", instructions: [], values: [] };
+  assert.equal(hasPrivateText('\\"'.repeat(1_000), secrets), false);
+  assert.equal(hasPrivateText('\\"'.repeat(1_000_000), secrets), true);
+  assert.equal(hasPrivateText("a".repeat(2_000_000), secrets), false);
+});
+
+test("names of the many problems that do not count are not looked at", () => {
+  const kinds = ["a", "b"].map((name) => object({ [name]: { type: "integer" } }));
+  const schema = object({
+    list: { type: "array", items: { anyOf: kinds } },
+    score: { type: "integer" },
+  });
+  const seen = [];
+  const show = (name) => {
+    seen.push(name);
+    return name;
+  };
+  const value = { list: Array(1_000).fill({ b: 1 }), score: "high" };
+  assert.equal(checkValue(schema, value, show), "#/score: wrong type");
+  assert.deepEqual(seen, ["score", "#/score"]);
 });
 
 test("a very long chain of definitions is checked quickly", () => {

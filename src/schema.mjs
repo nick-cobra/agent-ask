@@ -43,14 +43,21 @@ function withinStack(check) {
   }
 }
 
-const wrong = (text) => ({ place: "", text });
+/**
+ * A problem is put into words only when it is reported, because a value can have
+ * very many that do not count. So a key or a text with a name is a function of `show`.
+ */
+const wrong = (text) => ({ text });
+const within = (key, problem) => problem && { key, inner: problem };
 
-// The place is put together only for a problem, because there can be many parts.
-const within = (key, problem) =>
-  problem && { place: `/${key()}${problem.place}`, text: problem.text };
-
-/** Two names together can also be private text, so the complete place is shown the same way. */
-const message = ({ place, text }, show) => `${show(`#${place}`)}: ${text}`;
+function message(problem, show) {
+  const say = (part) => (typeof part === "function" ? part(show) : part);
+  let place = "#";
+  let last = problem;
+  for (; last.inner; last = last.inner) place += `/${say(last.key)}`;
+  // Two names together can also be private text, so the complete place is shown the same way.
+  return `${show(place)}: ${say(last.text)}`;
+}
 
 /**
  * Turns a schema into plain JSON, which the caller cannot change later. Its size
@@ -92,7 +99,7 @@ export function checkSchema(schema, show = (name) => name) {
   const visit = (node) => {
     if (!isObject(node)) return wrong("a schema must be an object");
     for (const key of Object.keys(node)) {
-      if (!KEYWORDS.has(key)) return wrong(`the keyword "${show(key)}" is not supported`);
+      if (!KEYWORDS.has(key)) return wrong((show) => `the keyword "${show(key)}" is not supported`);
     }
     if (has(node, "$defs") && node !== schema) return wrong("$defs is allowed only at the top");
     if (has(node, "$ref")) {
@@ -100,7 +107,7 @@ export function checkSchema(schema, show = (name) => name) {
       if (!name)
         return wrong('$ref must have the form "#/$defs/NAME", without "/", "~" and "%" in NAME');
       if (!has(definitions, name))
-        return wrong(`$ref names "${show(name)}", which is not in $defs`);
+        return wrong((show) => `$ref names "${show(name)}", which is not in $defs`);
       if (Object.keys(node).length > 1) return wrong("$ref allows no other keyword beside it");
       return null;
     }
@@ -150,23 +157,24 @@ export function checkSchema(schema, show = (name) => name) {
       const optional = names.find((name) => !isRequired.has(name));
       if (optional !== undefined) {
         return wrong(
-          `"${show(optional)}" must be in "required"; use null for a value that can be absent`,
+          (show) =>
+            `"${show(optional)}" must be in "required"; use null for a value that can be absent`,
         );
       }
       const unknown = required.find((name) => !has(node.properties, name));
       if (unknown !== undefined)
-        return wrong(`"required" names the unknown property "${show(unknown)}"`);
+        return wrong((show) => `"required" names the unknown property "${show(unknown)}"`);
     } else {
       const key = ["properties", "required", "additionalProperties"].find((key) => has(node, key));
       if (key) return wrong(`"${key}" needs "type": "object"`);
     }
 
     for (const [name, child] of Object.entries(node.properties ?? {})) {
-      const problem = within(() => `properties/${show(name)}`, visit(child));
+      const problem = within((show) => `properties/${show(name)}`, visit(child));
       if (problem) return problem;
     }
     if (has(node, "items")) {
-      const problem = within(() => "items", visit(node.items));
+      const problem = within("items", visit(node.items));
       if (problem) return problem;
     }
     if (has(node, "anyOf")) {
@@ -174,7 +182,7 @@ export function checkSchema(schema, show = (name) => name) {
         return wrong('"anyOf" must be a list with at least one schema');
       }
       for (const [index, child] of node.anyOf.entries()) {
-        const problem = within(() => `anyOf/${index}`, visit(child));
+        const problem = within(`anyOf/${index}`, visit(child));
         if (problem) return problem;
       }
     }
@@ -184,11 +192,11 @@ export function checkSchema(schema, show = (name) => name) {
   return withinStack(() => {
     let problem = visit(schema);
     for (const [name, definition] of Object.entries(definitions)) {
-      problem ??= within(() => `$defs/${show(name)}`, visit(definition));
+      problem ??= within((show) => `$defs/${show(name)}`, visit(definition));
     }
     const loop = problem ? null : findLoop(definitions);
     if (loop !== null) {
-      problem = within(() => `$defs/${show(loop)}`, wrong("$ref only leads back to itself"));
+      problem = within((show) => `$defs/${show(loop)}`, wrong("$ref only leads back to itself"));
     }
     return problem && message(problem, show);
   });
@@ -243,9 +251,11 @@ function same(a, b, spend) {
   if (Array.isArray(a)) {
     return a.length === b.length && a.every((item, index) => same(item, b[index], spend));
   }
-  const keys = Object.keys(b);
-  if (spend(keys.length) || keys.length !== Object.keys(a).length) return false;
-  return keys.every((key) => has(a, key) && same(a[key], b[key], spend));
+  const keys = Object.keys(a);
+  if (spend(keys.length)) return false;
+  const { length } = Object.keys(b);
+  if (spend(length) || length !== keys.length) return false;
+  return keys.every((key) => has(b, key) && same(a[key], b[key], spend));
 }
 
 /** A text can be too long for a pattern, because the search needs memory for each repetition. */
@@ -321,21 +331,23 @@ export function checkValue(schema, value, show = (name) => name) {
       if (item.length > (node.maxItems ?? Infinity)) return wrong('more than "maxItems"');
       if (has(node, "items")) {
         for (const [index, child] of item.entries()) {
-          const problem = within(() => index, visit(node.items, child));
+          const problem = within(index, visit(node.items, child));
           if (problem) return problem;
         }
       }
     }
     if (type === "object" && has(node, "properties")) {
-      const missing = (node.required ?? []).find((name) => !has(item, name));
-      if (missing !== undefined) return wrong(`"${show(missing)}" is missing`);
+      const required = node.required ?? [];
+      if (spend(required.length)) return wrong("");
+      const missing = required.find((name) => !has(item, name));
+      if (missing !== undefined) return wrong((show) => `"${show(missing)}" is missing`);
       const names = Object.keys(item);
       if (spend(names.length)) return wrong("");
       if (names.some((name) => !has(node.properties, name))) {
         return wrong("has a property that the schema does not know");
       }
       for (const [name, child] of Object.entries(node.properties)) {
-        const problem = within(() => show(name), visit(child, item[name]));
+        const problem = within((show) => show(name), visit(child, item[name]));
         if (problem) return problem;
       }
     }

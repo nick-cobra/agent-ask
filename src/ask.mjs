@@ -245,13 +245,20 @@ async function withinCall(promise, { deadline, signal }) {
   }
 }
 
-/** The result must also work as JSON. */
-function isPrintable(value) {
+/**
+ * The result must also work as JSON. Returns null for a value that cannot be printed,
+ * and "null" for one that JSON does not have.
+ */
+function jsonOf(value) {
+  // The caller can print the result at a deeper place in its own code, so a value
+  // that is almost too deep does not count.
+  const margin = 50;
+  let deeper = value;
+  for (let index = 0; index < margin; index++) deeper = [deeper];
   try {
-    // As deep as in the result. JSON makes null of what it cannot represent there.
-    return JSON.stringify([[value]]) !== "[[null]]";
+    return JSON.stringify(deeper).slice(margin, -margin);
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -275,7 +282,7 @@ function checkOutcome(outcome) {
     text: text(outcome?.text) ?? "",
     model: text(outcome?.model) || undefined,
     conversation: text(outcome?.conversation) || undefined,
-    usage: isPrintable(usage) ? usage : undefined,
+    usage: [null, "null"].includes(jsonOf(usage)) ? undefined : usage,
   };
   const malformed = outcome?.text !== undefined && text(outcome.text) === undefined;
   if (error || malformed) {
@@ -362,7 +369,10 @@ export async function ask(input) {
   };
   // After a failure, private text of the agent is only in the unchecked text.
   const reported = () => {
-    const isPrivate = (value) => value !== null && hasPrivateText(JSON.stringify(value), secrets);
+    const isPrivate = (value) => {
+      const json = jsonOf(value);
+      return json === null || (value !== null && hasPrivateText(json, secrets));
+    };
     const { answeredModel, agentVersion, usage, conversation } = result;
     const isOwn = conversation === options.conversation;
     return {
@@ -477,7 +487,7 @@ function judge({ code, outcome }, { text, cut, options, show }) {
   }
   if (hasInfinity(answer))
     return { code: "schema-mismatch", detail: "It contains a number that is too large." };
-  if (!isPrintable(answer)) return { code: "schema-mismatch", detail: "#: nested too deeply" };
+  if (jsonOf(answer) === null) return { code: "schema-mismatch", detail: "#: nested too deeply" };
   const problem = checkValue(options.schema, answer, show);
   return problem ? { code: "schema-mismatch", detail: problem } : { answer };
 }
@@ -511,8 +521,8 @@ async function askProgram({ program }, call, { environment, deadline, signal, on
   const { version } = found;
 
   const preparing = (async () => {
-    const prepared = await (async () => readStart(await program.prepare(call)))().catch(
-      (error) => ({ error: { text: textOf(error) } }),
+    const prepared = await (async () => readStart(await program.prepare(call)))().catch((error) =>
+      readStart({ error: { text: textOf(error) } }),
     );
     // An update can replace the program after its version was read.
     return { prepared, replaced: (await fileIdentity(found.command)) !== found.identity };
@@ -521,7 +531,7 @@ async function askProgram({ program }, call, { environment, deadline, signal, on
   if (code) return neverStarted(code, { version, remaining: found.remaining });
   const { prepared, replaced } = value;
   if (prepared.error) {
-    const { code: reason, text } = checkOutcome(prepared).error;
+    const { code: reason, text } = prepared.error;
     return neverStarted(reason, { version, adapterText: text, remaining: found.remaining });
   }
   if (replaced) {
@@ -554,20 +564,21 @@ async function askProgram({ program }, call, { environment, deadline, signal, on
 
 /** Reads how to start the agent. A wrong input would be noticed only after the start. */
 function readStart(prepared) {
-  if (typeof prepared !== "object" || prepared === null) {
-    throw new Error("The adapter did not say how to start the agent");
+  const { args, cwd, input, conversation, error } = prepared ?? {};
+  if (error) return { error: checkOutcome({ error }).error };
+  // Without the right arguments, the agent could start without its limits.
+  if (!Array.isArray(args) || args.some((item) => typeof item !== "string")) {
+    throw new Error("The adapter gave arguments that are not a list of texts");
   }
-  const { args, env, cwd, input, conversation, error } = prepared;
   if (input !== undefined && typeof input !== "string" && !(input instanceof Uint8Array)) {
     throw new Error("The adapter gave an input that is not a text");
   }
   return {
     args,
-    env,
+    env: { ...prepared.env },
     cwd,
     input,
     conversation: checkOutcome({ conversation }).conversation,
-    error,
   };
 }
 

@@ -375,24 +375,43 @@ test("a wrong start from an adapter is a failure, and nothing is started", async
   const { record, wasStarted } = testFolder(t);
   const supports = { effort: false };
   const { args } = standInAdapter({ record }).program.prepare({ folders: [] });
-  const wrong = [undefined, "start", { args, input: { json: 1 } }, { args, input: 7 }, { args: 1 }];
+  const wrong = [
+    undefined,
+    "start",
+    { args, input: { json: 1 } },
+    { args, input: 7 },
+    {},
+    { args: 1 },
+    { args: [1] },
+    { args: new Set(["-e"]) },
+  ];
   for (const start of wrong) {
     const adapter = standInAdapter({ record }, { supports, prepare: () => start });
     const { failure } = await ask({ adapter, question: "Q" });
     assert.deepEqual([failure.code, failure.agentState], ["other", "never-started"]);
   }
+  const unreadable = {
+    get text() {
+      throw new Error("no text");
+    },
+  };
+  const adapter = standInAdapter({ record }, { prepare: () => ({ error: unreadable }) });
+  assert.equal((await ask({ adapter, question: "Q" })).failure.agentError, "no text");
   assert.equal(wasStarted(), false);
 });
 
-test("a missing working folder is not a missing program", async (t) => {
+test("a wrong working folder is not a missing program", async (t) => {
   const { folder, record } = testFolder(t);
-  const prepare = () => ({ args: [], cwd: join(folder, "missing") });
-  const { failure } = await ask({
-    adapter: standInAdapter({ record }, { prepare }),
-    question: "Q",
-  });
-  assert.equal(failure.code, "other");
-  assert.match(failure.message, /could not be started/);
+  mkdirSync(join(folder, "closed"), { mode: 0o600 });
+  // The administrator can use every folder.
+  const names = process.getuid() === 0 ? ["missing"] : ["missing", "closed"];
+  for (const name of names) {
+    const prepare = () => ({ args: [], cwd: join(folder, name) });
+    const adapter = standInAdapter({ record }, { prepare });
+    const { failure } = await ask({ adapter, question: "Q" });
+    assert.equal(failure.code, "other");
+    assert.match(failure.message, /could not be started/);
+  }
 });
 
 test("the adapter decides about the folder, the input and the later reading", async (t) => {
@@ -605,13 +624,30 @@ test("a question with very many lines does not delay the result of a failure", a
   assert.equal(failure.agentError, "no: [removed]");
 });
 
-test("the list of the private texts does not use the time of the search", async (t) => {
-  const { record } = testFolder(t);
-  const lines = Array.from({ length: 300_000 }, (_, index) => `line ${index} of a long change`);
-  const read = () => ({ error: { text: "the reason" } });
-  const adapter = standInAdapter({ record }, { read });
-  const { failure } = await ask({ adapter, question: lines.join("\n") });
-  assert.equal(failure.agentError, "the reason");
+test("a usage that is almost too deep never makes the call throw", async () => {
+  const { supports } = standInAdapter({});
+  const nested = (depth) => {
+    let usage = 1;
+    for (let index = 0; index < depth; index++) usage = [usage];
+    return usage;
+  };
+  const report = async (depth, outcome) => {
+    const request = () => ({ ...outcome, usage: nested(depth) });
+    return ask({ adapter: { name: "a", supports, request }, question: "Is it?" });
+  };
+  // Where the limit is depends on the computer.
+  let low = 1;
+  let high = 100_000;
+  while (high - low > 1) {
+    const depth = Math.floor((low + high) / 2);
+    const { usage } = await report(depth, { text: "a" });
+    if (usage === null) high = depth;
+    else low = depth;
+  }
+  for (let depth = low - 15; depth < low + 15; depth++) {
+    const { failure } = await report(depth, { error: { text: "no" } });
+    assert.equal(failure.agentError, "no");
+  }
 });
 
 test("a long error output counts as output too", async (t) => {
@@ -754,6 +790,9 @@ test("an answer that JSON cannot print is refused", async (t) => {
   const adapter = standInAdapter({ record }, { read: () => ({ text: deep }) });
   const { failure } = await ask({ adapter, question: "Q", schema: open });
   assert.equal(failure.code, "schema-mismatch");
+  const none = standInAdapter({ record }, { read: () => ({ text: "null" }) });
+  const { message } = (await ask({ adapter: none, question: "Q", schema: open })).failure;
+  assert.match(message, /#: wrong type/);
 });
 
 test("a version is not read from a cut output, and does not show a passed value", async (t) => {

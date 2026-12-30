@@ -44,18 +44,17 @@ const formsOf = (text) => [text, JSON.stringify(text).slice(1, -1)];
 
 const known = new WeakMap();
 
-/** The text, and what is in it when it is JSON, or JSON inside of JSON, to any depth. */
+/** What is in a text when it is JSON, or JSON inside of JSON, to any depth. */
 function* layersOf(text) {
   const escape = /\\(?:u([0-9a-f]{4})|(.))/gi;
   const controls = { b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
   const read = (_, code, character) =>
     code ? String.fromCharCode(Number.parseInt(code, 16)) : (controls[character] ?? character);
-  let before;
-  do {
-    yield text;
-    before = text;
-    text = text.replace(escape, read);
-  } while (text !== before);
+  for (let outer = text; ;) {
+    const inner = outer.replace(escape, read);
+    if (inner === outer) return;
+    yield (outer = inner);
+  }
 }
 
 /** Every private text: the whole texts, and the lines of longer ones. */
@@ -107,14 +106,14 @@ function removePlaces(text, places) {
   return result + text.slice(done);
 }
 
-/** Also true when the search takes too long. */
+/** Also true when the search takes too long, or when there is too much to read as JSON. */
 export function hasPrivateText(text, secrets) {
   const texts = privateTexts(secrets);
   const end = performance.now() + MAX_SEARCH_MS;
-  for (const layer of layersOf(text)) {
-    if (texts.some(({ form }) => performance.now() > end || layer.includes(form))) return true;
-  }
-  return false;
+  const isIn = (layer) => texts.some(({ form }) => performance.now() > end || layer.includes(form));
+  if (isIn(text)) return true;
+  if (!text.includes("\\")) return false;
+  return text.length > MAX_SEARCHED_LENGTH || layersOf(text).some(isIn);
 }
 
 /**

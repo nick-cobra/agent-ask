@@ -275,11 +275,14 @@ async function start(command, args, options) {
   }
 }
 
+/** Whether a program can start in this folder. */
 async function isFolder(path) {
-  return stat(path).then(
-    (found) => found.isDirectory(),
-    () => false,
-  );
+  try {
+    await access(path, constants.X_OK);
+    return (await stat(path)).isDirectory();
+  } catch {
+    return false;
+  }
 }
 
 /**
