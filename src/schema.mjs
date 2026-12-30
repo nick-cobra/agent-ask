@@ -31,6 +31,8 @@ const REFERENCE = /^#\/\$defs\/([^/~%]+)$/;
 const MAX_CHECK_MS = 1_000;
 const WORK_BETWEEN_LOOKS = 10_000;
 const SMALL_WORK = 50;
+// How long a pattern takes is not known before, and it can be long also for a short text.
+const PATTERN_WORK = 1_000;
 const MAX_SCHEMA_LENGTH = 1024 * 1024;
 
 const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -251,7 +253,7 @@ function typeOf(value) {
 
 /** `spend` gets the amount of work, and returns true when there is no time left. */
 function same(a, b, spend) {
-  if (spend(typeof a === "string" ? 1 + a.length : 1) || typeOf(a) !== typeOf(b)) return false;
+  if (spend(sizeOf(a)) || typeOf(a) !== typeOf(b)) return false;
   if (typeof a !== "object" || a === null) return a === b;
   if (Array.isArray(a)) {
     return a.length === b.length && a.every((item, index) => same(item, b[index], spend));
@@ -271,6 +273,10 @@ function fits(pattern, text) {
     if (error instanceof RangeError || error instanceof SyntaxError) return null;
     throw error;
   }
+}
+
+function sizeOf(value) {
+  return typeof value === "string" ? 1 + value.length : 1;
 }
 
 function countCharacters(text) {
@@ -315,6 +321,8 @@ export function checkValue(schema, value, show = (name) => name) {
     const way = [];
     let node = top;
     while (true) {
+      // Also finding a long text again takes time, because it is compared.
+      if (spend(sizeOf(item))) return wrong("");
       let problem = recall(node, item);
       if (problem === undefined) {
         const before = work;
@@ -340,7 +348,7 @@ export function checkValue(schema, value, show = (name) => name) {
   };
   /** Everything but the "anyOf" of the schema itself. */
   const check = (node, item) => {
-    if (spend(typeof item === "string" ? 1 + item.length : 1)) return wrong("");
+    if (spend(sizeOf(item))) return wrong("");
 
     const type = typeOf(item);
     if (has(node, "type")) {
@@ -358,6 +366,7 @@ export function checkValue(schema, value, show = (name) => name) {
       if (length < (node.minLength ?? 0)) return wrong('shorter than "minLength"');
       if (length > (node.maxLength ?? Infinity)) return wrong('longer than "maxLength"');
       if (has(node, "pattern")) {
+        if (spend(PATTERN_WORK)) return wrong("");
         const isRight = fits(node.pattern, item);
         if (isRight === null) return wrong('too long to compare with "pattern"');
         if (!isRight) return wrong('does not match "pattern"');

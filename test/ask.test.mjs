@@ -226,8 +226,11 @@ describe("conversations", { concurrency: true }, () => {
         const control = new AbortController();
         const adapter = standInAdapter({ record, hang: true, conversation });
         // On a slow computer, the start alone can take longer than a second.
-        const cancel = () =>
-          wasStarted() ? setTimeout(() => control.abort(), 1_000) : setTimeout(cancel, 50);
+        let timer;
+        t.after(() => clearTimeout(timer));
+        const cancel = () => {
+          timer = wasStarted() ? setTimeout(() => control.abort(), 1_000) : setTimeout(cancel, 50);
+        };
         const result = await ask({
           adapter,
           question: "Q",

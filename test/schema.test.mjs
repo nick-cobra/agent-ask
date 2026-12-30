@@ -482,6 +482,26 @@ test("a definition that many ways lead to is compared once with each value", () 
   }
 });
 
+test("a slow pattern that many ways lead to is used once for each value", () => {
+  // It takes some milliseconds for this short text.
+  const slow = { type: "string", pattern: "^(a+)+$" };
+  const text = `${"a".repeat(20)}!`;
+  const ref = { $ref: "#/$defs/slow" };
+  for (const definition of [slow, { ...slow, anyOf: [{}] }, { anyOf: [slow] }]) {
+    const anyOf = [...Array.from({ length: 5_000 }, () => ({ ...ref })), {}];
+    const schema = { ...object({ a: { anyOf } }), $defs: { slow: definition } };
+    const begin = performance.now();
+    assert.equal(checkValue(schema, { a: text }), null);
+    assert.ok(performance.now() - begin < 500);
+  }
+  // With different texts, the check ends after about a second.
+  const list = { type: "array", items: { anyOf: [slow, {}] } };
+  const texts = Array.from({ length: 5_000 }, (_, index) => `${text}${index}`);
+  const begin = performance.now();
+  assert.match(checkValue(object({ a: list }), { a: texts }), /too much work/);
+  assert.ok(performance.now() - begin < 2_500);
+});
+
 test("only the options before the right one count as work", () => {
   const options = [{ type: "integer" }];
   for (let index = 0; index < 50_000; index++) options.push({ const: `k${index}` });
