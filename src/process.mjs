@@ -32,6 +32,16 @@ export async function findProgram(command, path = "") {
   return null;
 }
 
+/** Changes when another file takes the place of a program. Null when it is gone. */
+export async function fileIdentity(path) {
+  try {
+    const { dev, ino, size, mtimeMs } = await stat(path);
+    return [dev, ino, size, mtimeMs].join(":");
+  } catch {
+    return null;
+  }
+}
+
 /** Every process of this computer: number, parent, group and start time. Null after a failure. */
 function processTable() {
   return new Promise((resolve) => {
@@ -56,10 +66,18 @@ function processTable() {
 function send(pid, name) {
   try {
     process.kill(pid, name);
-    return true;
   } catch {
     // It has ended, or the system refuses. The next look tells which.
-    return false;
+  }
+}
+
+/** The system can refuse a signal to a process that is alive. */
+function exists(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === "EPERM";
   }
 }
 
@@ -105,8 +123,8 @@ class Family {
 
   /** Without the table: the members of the last look, and the group as a whole. */
   #guess() {
-    const living = this.#living.filter((pid) => pid !== this.root && send(pid, 0));
-    return send(this.root, 0) || send(-this.root, 0) ? [this.root, ...living] : living;
+    const living = this.#living.filter((pid) => pid !== this.root && exists(pid));
+    return exists(this.root) || exists(-this.root) ? [this.root, ...living] : living;
   }
 
   send(pid, name) {
@@ -179,7 +197,7 @@ export async function runProgram({
   for (const stream of child.stdio) stream.on("error", () => {});
   let stop;
   const stopped = new Promise((resolve) => (stop = resolve));
-  const readOutput = collectStart(child.stdout, outputLimit, () => stop("answer-too-large"));
+  const readOutput = collectStart(child.stdout, outputLimit, () => stop("output-too-large"));
   const readErrorOutput = collectEnd(child.stderr, ERROR_OUTPUT_BYTES);
   let end = { exitCode: null, exitSignal: null };
   const ended = new Promise((resolve) => {

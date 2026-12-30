@@ -176,6 +176,21 @@ test("the program that was checked is the one that is asked", async (t) => {
   assert.equal((await ask({ adapter, question: "Q" })).answer, "checked\n");
 });
 
+test("a program that is replaced after its version was read is not asked", async (t) => {
+  const { folder } = testFolder(t);
+  const command = join(folder, "some-agent");
+  const write = (text) => writeFileSync(command, `#!/bin/sh\necho "${text}"\n`, { mode: 0o755 });
+  write("old");
+  const prepare = () => {
+    write("a new one");
+    return { args: [] };
+  };
+  const adapter = standInAdapter({}, { command, readVersion: () => "1.0.0", prepare });
+  const { failure } = await ask({ adapter, question: "Q" });
+  assert.equal(failure.code, "version-not-supported");
+  assert.equal(failure.agentState, "never-started");
+});
+
 test("the private folder is gone after an answer and after a failure", async (t) => {
   const { record, starts } = testFolder(t);
   const before = new Set(readdirSync(tmpdir()));

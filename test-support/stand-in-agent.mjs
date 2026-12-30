@@ -47,6 +47,7 @@ if (scenario.escape) {
 }
 appendFileSync(scenario.record, `${JSON.stringify(record)}\n`);
 
+if (scenario.conversation) process.stdout.write(`conversation ${scenario.conversation}\n`);
 if (scenario.output !== undefined) process.stdout.write(scenario.output);
 if (scenario.outputBytes) process.stdout.write("a".repeat(scenario.outputBytes));
 if (scenario.errorBytes) process.stderr.write(`${"e".repeat(scenario.errorBytes)}\n`);

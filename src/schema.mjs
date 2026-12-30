@@ -56,7 +56,8 @@ export function checkSchema(schema) {
     if (has(node, "$defs") && node !== schema) return `${place}: $defs is allowed only at the top`;
     if (has(node, "$ref")) {
       const name = typeof node.$ref === "string" ? REFERENCE.exec(node.$ref)?.[1] : undefined;
-      if (!name) return `${place}: $ref must have the form "#/$defs/NAME"`;
+      if (!name)
+        return `${place}: $ref must have the form "#/$defs/NAME", with letters, digits, "_", "." and "-" in NAME`;
       if (!has(definitions, name)) return `${place}: $ref names "${name}", which is not in $defs`;
       if (Object.keys(node).length > 1) return `${place}: $ref allows no other keyword beside it`;
       return null;

@@ -327,7 +327,8 @@ test("an adapter can refuse before the start", async (t) => {
   const { failure } = await ask({ adapter, question: "Q" });
   assert.equal(failure.code, "signed-out");
   assert.equal(failure.agentState, "never-started");
-  assert.equal(failure.message, "The agent is not signed in. Sign in with the program first.");
+  assert.equal(failure.message, "The agent is not signed in.");
+  assert.equal(failure.agentError, error.text);
   assert.deepEqual(starts(), []);
 });
 
@@ -337,7 +338,58 @@ test("the text of an early refusal is cleaned too", async (t) => {
   const adapter = standInAdapter({ record }, { prepare });
   const { failure } = await ask({ adapter, question: "Is this private?" });
   assert.equal(failure.code, "other");
-  assert.equal(JSON.stringify(failure).includes("private"), false);
+  assert.equal(failure.agentError, "[removed]");
+});
+
+test("a preparation that ends too late does not start the agent", async (t) => {
+  const { record, starts } = testFolder(t);
+  const prepare = () => {
+    const end = Date.now() + 1_500;
+    while (Date.now() < end);
+    return { args: [] };
+  };
+  const adapter = standInAdapter({ record }, { prepare });
+  const { failure } = await ask({ adapter, question: "Q", timeoutMs: 1_400 });
+  assert.equal(failure.code, "timed-out");
+  assert.equal(failure.agentState, "never-started");
+  assert.deepEqual(starts(), []);
+});
+
+test("a cancellation during the search for the program is not a missing program", async () => {
+  const control = new AbortController();
+  const adapter = standInAdapter({}, { command: "no-such-agent" });
+  // The search is the first thing that reads the command after the options are checked.
+  let reads = 0;
+  Object.defineProperty(adapter.program, "command", {
+    get() {
+      if (++reads > 0 && adapter.checked) control.abort();
+      return "no-such-agent";
+    },
+  });
+  const pending = ask({ adapter, question: "Q", signal: control.signal });
+  adapter.checked = true;
+  const { failure } = await pending;
+  assert.equal(failure.code, "cancelled");
+  assert.equal(failure.agentState, "never-started");
+});
+
+test("a long log of the agent is not called a long answer", async (t) => {
+  const { record } = testFolder(t);
+  const adapter = standInAdapter(
+    { record, outputBytes: 64 * 1024 * 1024 + 1 },
+    { read: () => ({ text: "short" }) },
+  );
+  const { failure } = await ask({ adapter, question: "Q" });
+  assert.equal(failure.code, "other");
+  assert.match(failure.message, /64 MB/);
+});
+
+test("a number that JSON cannot represent is refused", async (t) => {
+  const { record } = testFolder(t);
+  const number = { ...schema, properties: { good: { type: "number" } } };
+  const adapter = standInAdapter({ record, output: '{"good":1e400}' });
+  const { failure } = await ask({ adapter, question: "Q", schema: number });
+  assert.equal(failure.code, "schema-mismatch");
 });
 
 test("a preparation that hangs ends with the call", async (t) => {

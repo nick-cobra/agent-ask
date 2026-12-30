@@ -5,6 +5,9 @@ import { fileURLToPath } from "node:url";
 
 const agent = fileURLToPath(new URL("stand-in-agent.mjs", import.meta.url));
 
+// The first line of the stand-in, when it keeps a conversation.
+const CONVERSATION = /^conversation (\S+)\n/;
+
 /** The adapter of the stand-in agent. Its error texts look like `[code] text`. */
 export function standInAdapter(scenario, { supports = {}, ...program } = {}) {
   const start = [agent, JSON.stringify(scenario)];
@@ -36,9 +39,9 @@ export function standInAdapter(scenario, { supports = {}, ...program } = {}) {
         env: { SET_BY_ADAPTER: "yes" },
       }),
       read: ({ stdout, stderr, exitCode }) => ({
-        text: stdout,
+        text: stdout.replace(CONVERSATION, ""),
         model: scenario.model,
-        conversation: scenario.conversation,
+        conversation: CONVERSATION.exec(stdout)?.[1],
         usage: scenario.usage,
         ...(exitCode !== 0 && {
           error: { code: /\[([a-z-]+)\]/.exec(stderr)?.[1], text: stderr },

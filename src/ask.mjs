@@ -2,7 +2,7 @@ import { mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkAdapter, WrongUse } from "./adapter.mjs";
-import { findProgram, runProgram } from "./process.mjs";
+import { fileIdentity, findProgram, runProgram } from "./process.mjs";
 import { cleanError, failure, failureCodes } from "./result.mjs";
 import { checkSchema, checkValue } from "./schema.mjs";
 
@@ -156,8 +156,13 @@ async function findAgent(program, { environment, cwd, signal, deadline }) {
     return refused("version-not-supported", { detail: `System: ${process.platform}.` });
   }
   // One absolute path for both starts, so the checked program is the one that is asked.
-  const command = await findProgram(program.command, environment.PATH);
+  const { value: command, code } = await withinCall(
+    findProgram(program.command, environment.PATH),
+    { deadline, signal },
+  );
+  if (code) return refused(code);
   if (!command) return refused("not-installed");
+  const identity = await fileIdentity(command);
   const run = await runProgram({
     command,
     args: program.versionArguments,
@@ -180,7 +185,7 @@ async function findAgent(program, { environment, cwd, signal, deadline }) {
   if (!program.isSafeVersion(version)) {
     return refused("version-not-supported", { version, remaining });
   }
-  return { command, version, remaining };
+  return { command, identity, version, remaining };
 }
 
 function readVersion(program, output) {
@@ -201,7 +206,10 @@ async function withinCall(promise, { deadline, signal }) {
   signal?.addEventListener("abort", cancel, { once: true });
   if (signal?.aborted) cancel();
   try {
-    return await Promise.race([promise.then((value) => ({ value })), stopped]);
+    const first = await Promise.race([promise.then((value) => ({ value })), stopped]);
+    // A result that comes too late does not count.
+    if (signal?.aborted) return { code: "cancelled" };
+    return Date.now() >= deadline ? { code: "timed-out" } : first;
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", cancel);
@@ -322,7 +330,10 @@ export async function ask(input) {
   result.agentVersion = run.version ?? null;
   result.remainingProcesses = run.remaining ?? [];
   if (run.agentState === "never-started") {
-    return fail(run.code, { detail: run.detail ?? cleanError(run.adapterText, secrets) });
+    return fail(run.code, {
+      detail: run.detail,
+      agentError: cleanError(run.adapterText, secrets),
+    });
   }
 
   const { outcome } = run;
@@ -348,6 +359,12 @@ export async function ask(input) {
 
 /** Decides whether the text of an agent is an answer. */
 function judge({ code, outcome }, { text, cut, options }) {
+  if (code === "output-too-large") {
+    // Without a long answer, only the notes of the agent were too long.
+    return cut
+      ? { code: "answer-too-large" }
+      : { code: "other", detail: "It printed more than 64 MB." };
+  }
   if (code) return { code };
   if (outcome.error) return { code: outcome.error.code };
   if (options.model && outcome.model && !sameModel(options.adapter, options.model, outcome.model)) {
@@ -358,11 +375,21 @@ function judge({ code, outcome }, { text, cut, options }) {
     return text.trim() === "" ? { code: "other", detail: "It gave no answer." } : { answer: text };
   }
   let answer;
+  let finite = true;
   try {
-    answer = JSON.parse(text);
-  } catch {
+    answer = JSON.parse(text, (key, value) => {
+      // A number such as 1e400 becomes Infinity, which JSON cannot represent.
+      if (typeof value === "number" && !Number.isFinite(value)) finite = false;
+      return value;
+    });
+  } catch (error) {
+    if (error instanceof RangeError) {
+      return { code: "schema-mismatch", detail: "#: nested too deeply" };
+    }
     return { code: "schema-mismatch", detail: "It is not JSON." };
   }
+  if (!finite)
+    return { code: "schema-mismatch", detail: "It contains a number that is too large." };
   const problem = checkValue(options.schema, answer);
   return problem ? { code: "schema-mismatch", detail: problem } : { answer };
 }
@@ -395,14 +422,21 @@ async function askProgram({ program }, call, { environment, deadline, signal, on
   if (found.code) return neverStarted(found.code, found);
   const { version } = found;
 
-  const { value: prepared, code } = await withinCall((async () => program.prepare(call))(), {
-    deadline,
-    signal,
-  });
+  const preparing = (async () => {
+    const prepared = await program.prepare(call);
+    // An update can replace the program after its version was read.
+    return { prepared, replaced: (await fileIdentity(found.command)) !== found.identity };
+  })();
+  const { value, code } = await withinCall(preparing, { deadline, signal });
   if (code) return neverStarted(code, { version, remaining: found.remaining });
+  const { prepared, replaced } = value;
   if (prepared.error) {
     const { code: reason, text } = checkOutcome(prepared).error;
     return neverStarted(reason, { version, adapterText: text, remaining: found.remaining });
+  }
+  if (replaced) {
+    const detail = "The program was replaced during the call.";
+    return neverStarted("version-not-supported", { version, detail, remaining: found.remaining });
   }
   const timeoutMs = Math.max(1, deadline - Date.now());
   const run = await runProgram({
