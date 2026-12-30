@@ -142,15 +142,19 @@ export function checkSchema(schema) {
     return null;
   };
 
-  const problem = withinStack(() => visit(schema, "#"));
-  if (problem) return problem;
+  const outer = withinStack(() => visit(schema, "#"));
+  if (outer) return outer;
   for (const [name, definition] of Object.entries(definitions)) {
     const inner = withinStack(() => visit(definition, `#/$defs/${name}`));
     if (inner) return inner;
   }
   for (const name of Object.keys(definitions)) {
-    if (refersOnlyToItself(name, definitions))
-      return `#/$defs/${name}: $ref only leads back to itself`;
+    const problem = withinStack(() =>
+      refersOnlyToItself(name, definitions)
+        ? `#/$defs/${name}: $ref only leads back to itself`
+        : null,
+    );
+    if (problem) return problem;
   }
   return null;
 }

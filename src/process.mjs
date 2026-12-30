@@ -123,6 +123,24 @@ class Family {
     return this.looking;
   }
 
+  /** Looks again and again, one after the other. Returns a function that ends this. */
+  watch() {
+    let timer;
+    let isOver = false;
+    const next = async () => {
+      const begin = Date.now();
+      await this.look();
+      // On a busy computer a look can take longer than the time between two.
+      const rest = Math.max(0, LOOK_EVERY_MS - (Date.now() - begin));
+      if (!isOver) timer = setTimeout(next, rest);
+    };
+    next();
+    return () => {
+      isOver = true;
+      clearTimeout(timer);
+    };
+  }
+
   async #look() {
     const table = await processTable();
     if (table) this.#living = this.#findIn(table);
@@ -297,9 +315,7 @@ export async function runProgram({
   const readErrorOutput = collectEnd(child.stderr, ERROR_OUTPUT_BYTES);
 
   const family = new Family(child.pid);
-  family.look();
-  // On a busy computer a look can take longer than the time between two.
-  const watch = setInterval(() => family.looking ?? family.look(), LOOK_EVERY_MS);
+  const stopWatching = family.watch();
   const timer = setTimeout(() => stop("timed-out"), Math.max(0, deadline - Date.now()));
   const cancel = () => stop("cancelled");
   signal?.addEventListener("abort", cancel, { once: true });
@@ -325,7 +341,7 @@ export async function runProgram({
     stopped,
   ]);
   clearTimeout(timer);
-  clearInterval(watch);
+  stopWatching();
   signal?.removeEventListener("abort", cancel);
 
   // Before the end of the children, because they can still write something then.

@@ -185,7 +185,7 @@ async function findAgent(program, { environment, cwd, signal, deadline }) {
   }
   // A cut output could hide the part that shows another version.
   const version = run.exitCode === 0 && !run.tooLarge ? readVersion(program, run.stdout) : null;
-  const isSafe = version && program.isSafeVersion(version);
+  const isSafe = Boolean(version) && isSafeVersion(program, version);
   // Both can also happen after the end of the program.
   if (signal?.aborted) return refused("cancelled", { remaining });
   if (Date.now() >= versionDeadline) return refused("timed-out", { remaining });
@@ -204,6 +204,15 @@ function readVersion(program, output) {
   } catch {
     // The output is not what the adapter knows.
     return null;
+  }
+}
+
+/** Only a clear yes counts. */
+function isSafeVersion(program, version) {
+  try {
+    return program.isSafeVersion(version) === true;
+  } catch {
+    return false;
   }
 }
 
@@ -433,7 +442,7 @@ function judge({ code, outcome }, { text, cut, options }) {
       if (typeof value === "number" && !Number.isFinite(value)) finite = false;
       return value;
     };
-    answer = JSON.parse(text, /\de\+?\d{2}|\d{300}/i.test(text) ? look : undefined);
+    answer = JSON.parse(text, /\de\+?\d{2}|(?<!\d)\d{300}/i.test(text) ? look : undefined);
   } catch (error) {
     if (error instanceof RangeError) {
       return { code: "schema-mismatch", detail: "#: nested too deeply" };

@@ -123,6 +123,7 @@ function lastPart(text) {
  */
 export function cleanError(text, secrets) {
   const all = lastPart(String(text ?? ""));
+  if (all.trim() === "") return "";
   const end = all.trimEnd().length;
   const start = all.lastIndexOf("\n", end - 1) + 1;
   // A private text with several lines can begin above the last line.

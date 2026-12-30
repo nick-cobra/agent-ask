@@ -105,6 +105,17 @@ test("a right answer behind definitions that multiply the work is accepted", () 
   assert.equal(checkValue(chain, { a: "x" }), null);
 });
 
+test("a schema that is nested too deeply is refused, also in a definition", () => {
+  // The search for references goes deeper than the first check, for some depths.
+  for (let depth = 500; depth < 20_000; depth += 250) {
+    let node = { type: "integer" };
+    for (let index = 0; index < depth; index++) node = { anyOf: [node] };
+    const deep = { ...object({ a: { $ref: "#/$defs/n" } }), $defs: { n: node } };
+    const problem = checkSchema(deep);
+    assert.ok(problem === null || /nested too deeply/.test(problem), problem);
+  }
+});
+
 test("the comparison with large values counts as work too", () => {
   const value = { list: Array.from({ length: 600_000 }, (_, index) => index) };
   const other = { list: [...value.list.slice(0, -1), "x"] };

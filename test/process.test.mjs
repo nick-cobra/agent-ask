@@ -257,3 +257,22 @@ test("output over the limit is noticed also when it arrives after the end", asyn
     Array(8).fill(true),
   );
 });
+
+test("a complete last line at the limit of the error output is kept", async () => {
+  const limit = 1024 * 1024;
+  const run = async (spaces) => {
+    const code = `process.stderr.write("earlier\\nthe reason" + " ".repeat(${spaces}))`;
+    const { stderr } = await runProgram({
+      command: process.execPath,
+      args: ["-e", code],
+      cwd: process.cwd(),
+      env: {},
+      input: "",
+      deadline: Date.now() + 10_000,
+      outputLimit: 2 * limit,
+    });
+    return stderr.trim();
+  };
+  const spaces = limit - "the reason".length;
+  assert.deepEqual(await Promise.all([run(spaces), run(spaces + 1)]), ["the reason", ""]);
+});

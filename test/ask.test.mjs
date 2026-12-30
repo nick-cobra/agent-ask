@@ -381,12 +381,13 @@ test("a cancellation during the search for the program is not a missing program"
 });
 
 test("a long log of the agent is not called a long answer", async (t) => {
-  const { record } = testFolder(t);
+  const { record, starts } = testFolder(t);
   const adapter = standInAdapter(
-    { record, outputBytes: 64 * 1024 * 1024 + 1 },
+    { record, outputBytes: 64 * 1024 * 1024 + 1, hang: true },
     { read: () => ({ text: "short" }) },
   );
   const { failure } = await ask({ adapter, question: "Q" });
+  assert.equal(isAlive(starts()[0].pid), false);
   assert.equal(failure.code, "other");
   assert.equal(failure.agentState, "stopped");
   assert.match(failure.message, /64 MB/);
@@ -506,6 +507,29 @@ test("an incomplete character at the end of an answer does not disappear", async
   const adapter = standInAdapter({ record, output: '{"good":true}', cutCharacter: true });
   const { failure } = await ask({ adapter, question: "Q", schema });
   assert.equal(failure.code, "schema-mismatch");
+});
+
+test("only a clear yes makes a version safe", async (t) => {
+  const { record, wasStarted } = testFolder(t);
+  const refuse = () => {
+    throw new Error("not this one");
+  };
+  for (const isSafeVersion of [async () => false, refuse, () => "maybe"]) {
+    const adapter = standInAdapter({ record });
+    adapter.program.isSafeVersion = isSafeVersion;
+    const { failure } = await ask({ adapter, question: "Q" });
+    assert.equal(failure.code, "version-not-supported");
+  }
+  assert.equal(wasStarted(), false);
+});
+
+test("an answer with very many digits is checked quickly", async (t) => {
+  const { record } = testFolder(t);
+  const text = JSON.stringify({ good: `${"9".repeat(299)}x`.repeat(27_000) });
+  const texts = { ...schema, properties: { good: { type: "string" } } };
+  const adapter = standInAdapter({ record }, { read: () => ({ text }) });
+  const answer = await ask({ adapter, question: "Q", schema: texts });
+  assert.equal(answer.ok, true);
 });
 
 test("an answer that JSON cannot print is refused", async (t) => {
