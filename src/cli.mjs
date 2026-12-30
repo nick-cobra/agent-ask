@@ -6,6 +6,7 @@ import { WrongUse } from "./adapter.mjs";
 import { readTextFile } from "./file.mjs";
 import { MAX_QUESTION_BYTES } from "./ask.mjs";
 import { ask, version } from "./index.mjs";
+import { failureText } from "./result.mjs";
 
 const HELP = `agent-ask: ask an AI coding agent for an opinion, without letting it change anything.
 
@@ -48,12 +49,14 @@ const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
 /** Reads to the end, until the signal aborts, or until it is too long for a question. */
 async function readInput(stream, signal) {
   let text = "";
+  let bytes = 0;
   stream.setEncoding("utf8");
   addAbortSignal(signal, stream);
   try {
     for await (const chunk of stream) {
       text += chunk;
-      if (text.length > MAX_QUESTION_BYTES) break;
+      bytes += Buffer.byteLength(chunk);
+      if (bytes > MAX_QUESTION_BYTES) break;
     }
   } catch (error) {
     if (!signal.aborted) throw error;
@@ -111,11 +114,6 @@ async function readCall(values, positionals, { stdin, signal }) {
   };
 }
 
-function printFailure({ code, message, agentError }) {
-  console.error(`agent-ask: ${code}: ${message}`);
-  if (agentError) console.error(`The agent said: ${agentError}`);
-}
-
 function printRemains({ remainingProcesses, remainingFolder }) {
   if (remainingFolder) console.error(`This folder could not be deleted: ${remainingFolder}`);
   if (remainingProcesses.length > 0) {
@@ -156,7 +154,7 @@ export async function main(args) {
       );
       if (result.conversation) console.error(`Conversation: ${result.conversation}`);
     }
-    if (!result.ok && !values.json) printFailure(result.failure);
+    if (!result.ok && !values.json) console.error(failureText(result.failure));
     printRemains(result);
     return result.ok ? 0 : 1;
   } catch (error) {

@@ -159,9 +159,10 @@ test("a process that the table shows only after five seconds is asked first", as
   const { signals, remaining } = await runWithTable(t, {
     during: (pid) => row(pid, 1, pid) + row(999_999, pid, 999_999),
     later: (pid, looks) => {
-      if (looks === 0) return null;
-      pause = 6_000;
-      return looks < 3 ? row(999_999, 1, 999_999) : "";
+      if (looks > 0) pause = 6_000;
+      // Also after the five seconds, some looks fail.
+      if (looks < 4) return null;
+      return looks < 6 ? row(999_999, 1, 999_999) : "";
     },
     exists: (pid) => pid === 999_999,
   });

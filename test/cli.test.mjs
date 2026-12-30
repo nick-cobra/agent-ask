@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import {
   appendFileSync,
   chmodSync,
@@ -217,6 +218,27 @@ test("a schema check that takes too long ends the command with its reason", (t) 
   const { status, stderr } = run(["--adapter", adapter, "--schema", schema, "Q"]);
   assert.equal(status, 1);
   assert.match(stderr, /^agent-ask: schema-mismatch: .* too much work to check\.\n$/);
+});
+
+test("the limit of the standard input counts bytes and does not wait for its end", async (t) => {
+  const { folder, record } = testFolder(t);
+  const child = spawn(process.execPath, [command, "--adapter", adapterFile(folder, { record })]);
+  t.after(() => child.kill("SIGKILL"));
+  child.stdin.on("error", () => {});
+  // Three bytes each. The input stays open.
+  child.stdin.write("界".repeat(3_000_000));
+  const [status] = await once(child, "exit", { signal: AbortSignal.timeout(30_000) });
+  assert.equal(status, 2);
+});
+
+test("the words before an error line do not complete a private text", (t) => {
+  const { folder, record } = testFolder(t);
+  const adapter = adapterFile(folder, { record, errorOutput: "blocked", exitCode: 1 });
+  const readError = (question) => run(["--adapter", adapter, question]).stderr;
+  const fixed = "agent-ask: other: The agent failed.\n";
+  assert.equal(readError("The agent said: blocked"), fixed);
+  // The words alone are not private.
+  assert.equal(readError("said"), `${fixed}The agent said: blocked\n`);
 });
 
 test("a question from the standard input has a limit", (t) => {

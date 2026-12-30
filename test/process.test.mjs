@@ -142,6 +142,30 @@ describe("the search for the version", { concurrency: true }, () => {
   });
 });
 
+test("a later error of an async onStart also ends the call", async (t) => {
+  const { record, starts } = testFolder(t);
+  const mistake = new Error("a mistake of the caller");
+  const onStart = async () => {
+    await until(() => starts().length > 0);
+    throw mistake;
+  };
+  const adapter = standInAdapter({ record, hang: true });
+  await assert.rejects(ask({ adapter, question: "Q", onStart }), mistake);
+  assert.equal(isAlive(starts()[0].pid), false);
+
+  let wasStopped = false;
+  const request = (call, signal) =>
+    new Promise((resolve) =>
+      signal.addEventListener("abort", () => {
+        wasStopped = true;
+        resolve({ text: "" });
+      }),
+    );
+  const remote = { name: "a", supports: adapter.supports, request };
+  await assert.rejects(ask({ adapter: remote, question: "Q", onStart }), mistake);
+  assert.equal(wasStopped, true);
+});
+
 test("an error of the caller in onStart ends the agent before the caller gets it", async (t) => {
   const { folder, record } = testFolder(t);
   const startFile = join(folder, "start");

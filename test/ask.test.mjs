@@ -320,10 +320,20 @@ test("a malformed outcome of an adapter is a failure, not an error", async (t) =
   }
 });
 
-test("a cancellation just before a request over HTTP is not missed", async () => {
-  const { signal } = new AbortController();
-  let checks = 0;
-  Object.defineProperty(signal, "aborted", { get: () => ++checks > 1 });
+test("a cancellation just before a request over HTTP is not missed", async (t) => {
+  const control = new AbortController();
+  const { signal } = control;
+  // The private folder is created after the first check and before the request.
+  const { mkdtemp } = fsPromises;
+  t.mock.method(fsPromises, "mkdtemp", (path) => {
+    control.abort();
+    return mkdtemp(path);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
   const { supports } = standInAdapter({});
   const request = () => assert.fail("the question was sent");
   const { failure } = await ask({

@@ -340,6 +340,31 @@ test("the size of a description changes nothing", async (t) => {
   assert.deepEqual([ok, answer], [true, { score: 1 }]);
 });
 
+test("the time of the last step of a private text check counts too", (t) => {
+  // The times: the begin, before the only private text, and at the end.
+  const times = [0, 50, 200];
+  t.mock.method(performance, "now", () => times.shift());
+  const isPrivate = privacyCheck({ question: "Q", instructions: [], values: [] });
+  assert.equal(isPrivate("text"), true);
+  assert.equal(times.length, 0);
+});
+
+test("no pattern starts after a chain of definitions that took too long", (t) => {
+  let time = 0;
+  t.mock.method(performance, "now", () => time);
+  const uses = t.mock.method(RegExp.prototype, "test");
+  const link = Object.defineProperty({}, "$ref", {
+    enumerable: true,
+    get() {
+      time = 2_000;
+      return "#/$defs/end";
+    },
+  });
+  const schema = { ...object({ a: link }), $defs: { end: { type: "string", pattern: "^slow" } } };
+  assert.match(checkValue(schema, { a: "x" }), /too much work/);
+  assert.equal(uses.mock.calls.filter((call) => call.this.source === "^slow").length, 0);
+});
+
 test("the time to read the private texts counts too", (t) => {
   let time = 0;
   t.mock.method(performance, "now", () => time);

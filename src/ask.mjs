@@ -425,12 +425,15 @@ export async function ask(input) {
     callerEnvironment,
   };
   let run;
+  const caller = watchCaller(options);
   try {
     const start = adapter.program ? askProgram : askRemote;
-    run = await start(adapter, call, { environment, deadline, signal, onStart: options.onStart });
+    run = await start(adapter, call, { environment, deadline, ...caller });
   } finally {
     result.remainingFolder = await deleteFolder(privateFolder);
   }
+  // The agent has ended before the caller gets its own error back.
+  if (caller.mistake) throw caller.mistake.error;
   result.agentVersion = run.version ?? null;
   result.remainingProcesses = run.remaining ?? [];
   if (run.agentState === "never-started") {
@@ -599,6 +602,30 @@ function textOf(error) {
   }
 }
 
+/**
+ * An error in "onStart", also a later one of its promise, ends the call like a
+ * cancellation. It is then in "mistake".
+ */
+function watchCaller({ signal, onStart }) {
+  const control = new AbortController();
+  const stop = (error) => {
+    caller.mistake ??= { error };
+    control.abort();
+  };
+  const caller = {
+    mistake: null,
+    signal: signal ? AbortSignal.any([signal, control.signal]) : control.signal,
+    onStart() {
+      try {
+        Promise.resolve(onStart?.()).catch(stop);
+      } catch (error) {
+        stop(error);
+      }
+    },
+  };
+  return caller;
+}
+
 async function askRemote(adapter, call, { deadline, signal, onStart }) {
   // Both can have happened before anything listened.
   if (signal?.aborted) return { agentState: "never-started", code: "cancelled" };
@@ -619,18 +646,12 @@ async function askRemote(adapter, call, { deadline, signal, onStart }) {
     const answer = (async () => checkOutcome(await adapter.request(call, control.signal)))().catch(
       (error) => checkOutcome({ error: { text: textOf(error) } }),
     );
-    const waitForEnd = () => withinCall(answer, { deadline: performance.now() + READ_TIMEOUT_MS });
-    try {
-      onStart?.();
-    } catch (error) {
-      // The request must end before the caller gets its own error back.
-      cancel();
-      await waitForEnd();
-      throw error;
-    }
+    onStart();
     await Promise.race([answer, stopped]);
     // An adapter that ends properly after the abort can still report what it has.
-    const { value: outcome = checkOutcome() } = await waitForEnd();
+    const { value: outcome = checkOutcome() } = await withinCall(answer, {
+      deadline: performance.now() + READ_TIMEOUT_MS,
+    });
     // Busy code can delay the timer, but not the end of the time.
     if (performance.now() >= deadline) stop("timed-out");
     return { agentState: code ? "stopped" : "ended", code, outcome };

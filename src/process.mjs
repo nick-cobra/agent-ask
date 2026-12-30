@@ -11,6 +11,7 @@ const FORCE_AFTER_MS = 5_000;
 // With one last look, the end of the output and the deletion of the folder, a
 // call still returns within 10 seconds.
 const GIVE_UP_AFTER_MS = 5_500;
+const MORE_ROUNDS_MS = 2_000;
 const POLL_MS = 50;
 const DRAIN_QUIET_MS = 50;
 const DRAIN_LIMIT_MS = 500;
@@ -187,32 +188,42 @@ class Family {
 
 /**
  * Ends the whole family. Returns the process numbers that are still there. Each process is
- * first asked and later forced. The caller can hold this process at any moment, so after
- * the time is over, there are still two rounds, one for each step, and a last look.
+ * first asked and later forced. The caller can hold this process at any moment, and a look
+ * can fail. So the time to give up counts only when each process was forced. Otherwise
+ * there are more rounds for some time.
  */
 async function endFamily(family) {
   const begin = performance.now();
   // It can know a child that has lost its parent since then.
   await family.looking;
   const asked = new Set();
+  const forced = new Set();
+  let lateSince = null;
   for (let lateRounds = 0; ; await wait(POLL_MS)) {
     const { members, unsure, hidden } = await family.look();
-    const left = [...new Set([...(hidden ? [family.root] : []), ...members, ...unsure])];
-    const time = performance.now() - begin;
-    if (left.length === 0) return [];
-    if (lateRounds >= 2 && time >= GIVE_UP_AFTER_MS) {
-      // The table can still show a process that has ended since then, also the agent.
-      return left.filter((pid) =>
-        hidden && pid === family.root ? family.hasGroup() : exists(pid),
-      );
-    }
-    const isLate = time >= FORCE_AFTER_MS;
-    if (isLate) lateRounds++;
     // A number below zero means the group.
-    for (const pid of hidden ? [...members, -family.root] : members) {
-      if (!asked.has(pid)) send(pid, "SIGTERM");
-      else if (isLate) send(pid, "SIGKILL");
-      asked.add(pid);
+    const targets = hidden ? [...members, -family.root] : members;
+    const left = [...targets, ...unsure];
+    if (left.length === 0) return [];
+    const now = performance.now();
+    const isOver = left.every((pid) => forced.has(pid))
+      ? now - begin >= GIVE_UP_AFTER_MS
+      : lateRounds >= 2 && now - lateSince >= MORE_ROUNDS_MS;
+    // The table can still show a process that has ended since then, also the agent.
+    if (isOver) return [...new Set(left.filter(exists).map(Math.abs))];
+    const isLate = now - begin >= FORCE_AFTER_MS;
+    if (isLate) {
+      lateSince ??= now;
+      lateRounds++;
+    }
+    for (const pid of targets) {
+      if (!asked.has(pid)) {
+        send(pid, "SIGTERM");
+        asked.add(pid);
+      } else if (isLate) {
+        send(pid, "SIGKILL");
+        forced.add(pid);
+      }
     }
   }
 }
@@ -348,19 +359,12 @@ export async function runProgram({
   const timer = setTimeout(() => stop("timed-out"), Math.max(0, deadline - performance.now()));
   const cancel = () => stop("cancelled");
   signal?.addEventListener("abort", cancel, { once: true });
-  let callerError = null;
   // Starting the program can also take long. The question is not sent after the end.
   if (signal?.aborted) cancel();
   else if (performance.now() >= deadline) stop("timed-out");
   else {
-    try {
-      child.stdin.end(input);
-      onStart?.();
-    } catch (error) {
-      // The agent must end before the caller gets its own error back.
-      callerError = { error };
-      cancel();
-    }
+    child.stdin.end(input);
+    onStart?.();
   }
 
   // The agent is done when its own program has ended. Its children do not count.
@@ -386,7 +390,6 @@ export async function runProgram({
   await Promise.race([closed, wait(250)]);
   for (const stream of child.stdio) stream.destroy();
   child.unref();
-  if (callerError) throw callerError.error;
   return {
     started: true,
     stopped: stopReason,

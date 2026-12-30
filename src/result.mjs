@@ -18,18 +18,32 @@ const MESSAGES = {
 
 export const failureCodes = Object.freeze(Object.keys(MESSAGES));
 
+/** What the command prints about a failure. */
+export function failureText({ code, message, agentError }) {
+  const first = `agent-ask: ${code}: ${message}`;
+  return agentError ? `${first}\nThe agent said: ${agentError}` : first;
+}
+
 /**
  * `detail` is text of the library or of the caller's schema, never of the agent. It is
- * left out when it is private, also together with the words that the command puts before it.
+ * left out when it is private, and so is the error of the agent. Each can also become
+ * private together with the words that the command prints before it.
  */
-export function failure(code, { detail, isPrivate, agentState = "never-started", ...rest } = {}) {
+export function failure(
+  code,
+  { detail, isPrivate, agentError = "", agentState = "never-started", ...rest } = {},
+) {
   const fixed = MESSAGES[code];
   const complete = detail ? `${fixed} ${detail.replace(/\.?$/, ".")}` : fixed;
+  const isHidden = detail && isPrivate(failureText({ code, message: complete }));
+  const message = isHidden ? fixed : complete;
+  const withError = (text) => isPrivate(failureText({ code, message, agentError: text }));
   return {
     code,
     agentState,
-    message: detail && isPrivate(`agent-ask: ${code}: ${complete}`) ? fixed : complete,
-    agentError: "",
+    message,
+    // The words of the library alone are not private.
+    agentError: agentError && withError(agentError) && !withError(" ") ? "" : agentError,
     uncheckedText: "",
     uncheckedTextCut: false,
     ...rest,
@@ -75,7 +89,7 @@ export function privacyCheck(secrets) {
     for (let layer = text; ;) {
       for (const item of texts) if (layer.includes(item) || performance.now() > end) return true;
       const inner = readEscapes(layer);
-      if (inner === layer) return false;
+      if (inner === layer) return performance.now() > end;
       layer = inner;
     }
   };

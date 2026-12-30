@@ -306,6 +306,8 @@ export function checkValue(schema, value) {
         if (length > (node.maxLength ?? Infinity)) return wrong('longer than "maxLength"');
       }
       if (has(node, "pattern")) {
+        // Nothing can stop a slow pattern, so none starts after the time is over.
+        checkTime();
         const isRight = fits(node.pattern, item);
         if (isRight === null) return wrong('too long to compare with "pattern"');
         if (!isRight) return wrong('does not match "pattern"');
