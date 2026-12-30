@@ -30,6 +30,7 @@ const REFERENCE = /^#\/\$defs\/([^/~%]+)$/;
 // Definitions that branch and refer to each other can multiply the work without an end.
 const MAX_CHECK_MS = 1_000;
 const WORK_BETWEEN_LOOKS = 10_000;
+const SMALL_WORK = 50;
 const MAX_SCHEMA_LENGTH = 1024 * 1024;
 
 const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -282,12 +283,13 @@ function countCharacters(text) {
 export function checkValue(schema, value, show = (name) => name) {
   const end = performance.now() + MAX_CHECK_MS;
   let work = 0;
+  let workAtLook = 0;
   let isLate = false;
   // Asking for the time is slow, so it follows the amount of work.
   const spend = (amount) => {
     work += amount;
-    if (work > WORK_BETWEEN_LOOKS) {
-      work = 0;
+    if (work - workAtLook > WORK_BETWEEN_LOOKS) {
+      workAtLook = work;
       isLate ||= performance.now() > end;
     }
     return isLate;
@@ -308,28 +310,33 @@ export function checkValue(schema, value, show = (name) => name) {
   };
   /** Looks for a way through every "anyOf", on which each schema fits. */
   const visit = (given, item) => {
-    if (!has(given, "$ref") && !has(given, "anyOf")) return check(given, item);
-    const left = [{ node: given }];
-    while (left.length > 0) {
-      const step = left.pop();
-      const node = resolve(step.node);
+    const top = resolve(given);
+    // Every "anyOf" on the way to `node`, with the number of its next option.
+    const way = [];
+    let node = top;
+    while (true) {
       let problem = recall(node, item);
       if (problem === undefined) {
+        const before = work;
         problem = check(node, item);
-        const isOpen = !problem && has(node, "anyOf");
-        // This is right only until a way is found.
-        if (isOpen) problem = wrong('matches no schema in "anyOf"');
-        if (node !== step.node || has(node, "anyOf")) remember(node, item, problem);
-        if (isOpen) {
-          const from = { node, from: step.from };
-          for (const option of [...node.anyOf].reverse()) left.push({ node: option, from });
+        if (!problem && has(node, "anyOf")) {
+          // This is right only until a way is found.
+          remember(node, item, wrong('matches no schema in "anyOf"'));
+          way.push({ node, next: 0 });
+        } else {
+          // Remembering costs more than a small check.
+          if (work - before > SMALL_WORK) remember(node, item, problem);
+          if (!problem) break;
         }
-      }
-      if (problem) continue;
-      for (let { from } = step; from; from = from.from) remember(from.node, item, null);
-      break;
+      } else if (!problem) break;
+      if (way.length === 0) return problem;
+      while (way.length > 0 && way.at(-1).next === way.at(-1).node.anyOf.length) way.pop();
+      if (way.length === 0) return recall(top, item);
+      const last = way.at(-1);
+      node = resolve(last.node.anyOf[last.next++]);
     }
-    return recall(resolve(given), item);
+    for (const { node: right } of way) remember(right, item, null);
+    return null;
   };
   /** Everything but the "anyOf" of the schema itself. */
   const check = (node, item) => {

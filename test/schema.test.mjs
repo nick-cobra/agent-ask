@@ -141,7 +141,7 @@ test("the comparison with large values counts as work too", () => {
       Array.from({ length: 3_000 }, () => ({})),
     ],
     "many names in required": [{ anyOf: many(() => ({ ...all })) }, large],
-    "enum of numbers": [{ type: "array", items: { enum: numbers } }, numbers.map(() => 199_999)],
+    "enum of numbers": [{ type: "array", items: { enum: numbers } }, numbers],
   };
   for (const [name, [node, a]] of Object.entries(cases)) {
     const begin = performance.now();
@@ -480,6 +480,20 @@ test("a definition that many ways lead to is compared once with each value", () 
     assert.equal(checkValue({ ...object({ a: node }), $defs: { short } }, { a }), null);
     assert.ok(performance.now() - begin < 500);
   }
+});
+
+test("only the options before the right one count as work", () => {
+  const options = [{ type: "integer" }];
+  for (let index = 0; index < 50_000; index++) options.push({ const: `k${index}` });
+  const schema = object({ a: { type: "array", items: { anyOf: options } } });
+  const begin = performance.now();
+  const a = Array.from({ length: 9_900 }, (_, index) => index);
+  assert.equal(checkValue(schema, { a }), null);
+  assert.ok(performance.now() - begin < 500);
+  // When only the last option is right, every option counts, and this ends after about a second.
+  options.push({ type: "number" });
+  assert.match(checkValue(schema, { a: a.map((index) => index + 0.5) }), /too much work/);
+  assert.ok(performance.now() - begin < 3_000);
 });
 
 test("every schema on the way through anyOf must fit", () => {

@@ -222,16 +222,19 @@ describe("conversations", { concurrency: true }, () => {
   for (const code of ["timed-out", "cancelled"]) {
     for (const conversation of ["c-1", undefined]) {
       test(`after ${code} with ${conversation ? "an" : "no"} ID, the turn is unknown`, async (t) => {
-        const { record, starts } = testFolder(t);
+        const { record, starts, wasStarted } = testFolder(t);
         const control = new AbortController();
         const adapter = standInAdapter({ record, hang: true, conversation });
+        // On a slow computer, the start alone can take longer than a second.
+        const cancel = () =>
+          wasStarted() ? setTimeout(() => control.abort(), 1_000) : setTimeout(cancel, 50);
         const result = await ask({
           adapter,
           question: "Q",
           keep: true,
-          timeoutMs: 2_000,
+          timeoutMs: code === "cancelled" ? 60_000 : 2_000,
           signal: control.signal,
-          onStart: () => code === "cancelled" && setTimeout(() => control.abort(), 1_000),
+          onStart: () => code === "cancelled" && cancel(),
         });
         assert.equal(result.failure.code, code);
         assert.equal(result.turnStored, "unknown");
