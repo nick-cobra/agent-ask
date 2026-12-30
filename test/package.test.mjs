@@ -46,6 +46,7 @@ for (const args of [
   ["--version", "extra"],
   ["--help", "extra"],
   ["--version", "--version"],
+  ["--help", "--help"],
 ]) {
   test(`any other call is refused: ${JSON.stringify(args)}`, () => {
     assert.deepEqual(run(source, args), {
