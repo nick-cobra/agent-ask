@@ -56,6 +56,13 @@ test("a schema with every accepted keyword is accepted, and a fitting value too"
   assert.deepEqual((await askFor(t, good)).answer, good);
 });
 
+test("each accepted keyword can stand alone", () => {
+  for (const node of [{ pattern: "a" }, { type: "array" }, { minimum: 1 }, {}]) {
+    assert.equal(checkSchema(object({ a: node })), null);
+  }
+  assert.match(checkValue(object({ a: { pattern: "a" } }), { a: "b" }), /"pattern"/);
+});
+
 test("a type can be a list also at the top level", () => {
   assert.equal(checkSchema({ ...complete, type: ["object"] }), null);
 });
@@ -138,8 +145,8 @@ describe("a schema outside the accepted part is refused with its place", () => {
     "no additionalProperties": [object({}, { additionalProperties: undefined }), /must be false/],
     "another top level": [{ type: "array", items: text }, /the top level/],
     "a wrong pattern": [object({ a: { type: "string", pattern: "(" } }), /"pattern"/],
-    "a list without items": [object({ a: { type: "array" } }), /"items" is missing/],
     "a wrong limit": [object({ a: { type: "string", maxLength: -1 } }), /"maxLength"/],
+    "no list in required": [object({}, { required: null }), /"required" must be a list/],
     "a wrong required": [object({}, { required: "a" }), /"required" must be a list/],
     "no schema": [null, /not a JSON object/],
   };

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { chmodSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { createServer } from "node:http";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
@@ -8,7 +9,17 @@ import { httpAgent } from "../examples/http-agent.mjs";
 import parrot from "../examples/local-agent.mjs";
 import { testFolder } from "../test-support/stand-in.mjs";
 
+/** Counts every program that this test process starts. */
+function countPrograms(t) {
+  let count = 0;
+  const add = () => count++;
+  subscribe("child_process", add);
+  t.after(() => unsubscribe("child_process", add));
+  return () => count;
+}
+
 test("the example with a local program works", async (t) => {
+  const programs = countPrograms(t);
   const { folder } = testFolder(t);
   const program = join(folder, "parrot");
   writeFileSync(
@@ -36,9 +47,11 @@ else console.log(JSON.stringify({ answer: readFileSync(0, "utf8").trim().split("
   assert.equal(answer.answeredModel, "parrot-small-7");
   const { failure } = await ask({ adapter: parrot, question: "Hello?", model: "signed-out" });
   assert.equal(failure.code, "signed-out");
+  assert.ok(programs() >= 4);
 });
 
 test("the example over HTTP works and starts no program", async (t) => {
+  const programs = countPrograms(t);
   const received = [];
   const server = createServer((request, response) => {
     let body = "";
@@ -70,6 +83,7 @@ test("the example over HTTP works and starts no program", async (t) => {
   assert.equal(cancelled.failure.code, "cancelled");
   const folder = await ask({ adapter, question: "Q", folders: ["."] });
   assert.equal(folder.failure.code, "option-not-supported");
+  assert.equal(programs(), 0);
 });
 
 test("the core does not know any agent", () => {

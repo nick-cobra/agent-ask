@@ -176,6 +176,7 @@ test("a signal also ends the command while it waits for the question", async (t)
   let errorOutput = "";
   child.stderr.on("data", (data) => (errorOutput += data));
   const closed = new Promise((resolve) => child.once("close", resolve));
+  child.stdin.write(" \n");
   await until(() => existsSync(loaded));
   child.kill("SIGTERM");
   assert.equal(await closed, 1);

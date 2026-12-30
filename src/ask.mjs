@@ -81,6 +81,12 @@ function readOptions(options) {
       throw new WrongUse(`${name} must be one word`);
     }
   }
+  if (signal !== undefined && !(signal instanceof AbortSignal)) {
+    throw new WrongUse("signal must be an AbortSignal");
+  }
+  if (onStart !== undefined && typeof onStart !== "function") {
+    throw new WrongUse("onStart must be a function");
+  }
   if (!(Number.isFinite(timeoutMs) && timeoutMs > 0 && timeoutMs <= MAX_TIMEOUT_MS)) {
     throw new WrongUse("timeoutMs must be a number of milliseconds above 0");
   }
@@ -144,7 +150,7 @@ function childEnvironment(passEnv) {
 }
 
 /** Finds the program and its version, or says why the agent must not be started. */
-async function findAgent(program, { environment, cwd, signal, timeoutMs }) {
+async function findAgent(program, { environment, cwd, signal, deadline }) {
   const refused = (code, more) => ({ code, remaining: [], ...more });
   if (!program.systems.includes(process.platform)) {
     return refused("version-not-supported", { detail: `System: ${process.platform}.` });
@@ -158,7 +164,7 @@ async function findAgent(program, { environment, cwd, signal, timeoutMs }) {
     cwd,
     env: environment,
     input: "",
-    timeoutMs: Math.min(VERSION_TIMEOUT_MS, timeoutMs),
+    timeoutMs: Math.min(VERSION_TIMEOUT_MS, Math.max(1, deadline - Date.now())),
     signal,
     outputLimit: MAX_VERSION_BYTES,
   });
@@ -167,7 +173,7 @@ async function findAgent(program, { environment, cwd, signal, timeoutMs }) {
   if (run.stopped === "cancelled" || run.stopped === "timed-out") {
     return refused(run.stopped, { remaining });
   }
-  const version = run.exitCode === 0 ? program.readVersion(run.stdout) : null;
+  const version = run.exitCode === 0 ? readVersion(program, run.stdout) : null;
   if (!version) {
     return refused("version-not-supported", { detail: "It could not be read.", remaining });
   }
@@ -175,6 +181,31 @@ async function findAgent(program, { environment, cwd, signal, timeoutMs }) {
     return refused("version-not-supported", { version, remaining });
   }
   return { command, version, remaining };
+}
+
+function readVersion(program, output) {
+  try {
+    return program.readVersion(output);
+  } catch {
+    // The output is not what the adapter knows.
+    return null;
+  }
+}
+
+/** Waits for a promise, but not longer than the call may take. */
+async function withinCall(promise, { deadline, signal }) {
+  let stop;
+  const stopped = new Promise((resolve) => (stop = resolve));
+  const timer = setTimeout(() => stop({ code: "timed-out" }), Math.max(0, deadline - Date.now()));
+  const cancel = () => stop({ code: "cancelled" });
+  signal?.addEventListener("abort", cancel, { once: true });
+  if (signal?.aborted) cancel();
+  try {
+    return await Promise.race([promise.then((value) => ({ value })), stopped]);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", cancel);
+  }
 }
 
 /** Accepts only what the contract allows, because this comes from outside the library. */
@@ -200,7 +231,8 @@ async function readOutcome(program, run, call) {
   try {
     const outcome = await program.read({ ...run, call });
     // A failed program never gives an answer, also when its adapter missed the failure.
-    return checkOutcome(run.exitCode === 0 ? outcome : { error, ...outcome });
+    const failed = run.exitCode !== 0 && !outcome?.error;
+    return checkOutcome(failed ? { ...outcome, error } : outcome);
   } catch {
     // An agent that fails or is stopped can leave output that its adapter cannot read.
     return checkOutcome({ text: run.stdout, error });
@@ -289,7 +321,9 @@ export async function ask(input) {
   }
   result.agentVersion = run.version ?? null;
   result.remainingProcesses = run.remaining ?? [];
-  if (run.agentState === "never-started") return fail(run.code, { detail: run.detail });
+  if (run.agentState === "never-started") {
+    return fail(run.code, { detail: run.detail ?? cleanError(run.adapterText, secrets) });
+  }
 
   const { outcome } = run;
   result.answeredModel = outcome.model ?? "not reported";
@@ -356,18 +390,21 @@ async function askProgram({ program }, call, { environment, deadline, signal, on
     environment,
     cwd: call.privateFolder,
     signal,
-    timeoutMs: deadline - Date.now(),
+    deadline,
   });
   if (found.code) return neverStarted(found.code, found);
   const { version } = found;
 
-  const prepared = await program.prepare(call);
+  const { value: prepared, code } = await withinCall((async () => program.prepare(call))(), {
+    deadline,
+    signal,
+  });
+  if (code) return neverStarted(code, { version, remaining: found.remaining });
   if (prepared.error) {
-    const { code = "other", text } = prepared.error;
-    return neverStarted(code, { version, detail: text, remaining: found.remaining });
+    const { code: reason, text } = checkOutcome(prepared).error;
+    return neverStarted(reason, { version, adapterText: text, remaining: found.remaining });
   }
-  const timeoutMs = deadline - Date.now();
-  if (timeoutMs <= 0) return neverStarted("timed-out", { version });
+  const timeoutMs = Math.max(1, deadline - Date.now());
   const run = await runProgram({
     command: found.command,
     args: prepared.args,
@@ -392,8 +429,9 @@ async function askProgram({ program }, call, { environment, deadline, signal, on
 }
 
 async function askRemote(adapter, call, { deadline, signal, onStart }) {
-  // The signal can have aborted before anything listened to it.
+  // Both can have happened before anything listened.
   if (signal?.aborted) return { agentState: "never-started", code: "cancelled" };
+  if (Date.now() >= deadline) return { agentState: "never-started", code: "timed-out" };
   const control = new AbortController();
   let code = null;
   const stopped = new Promise((resolve) => {
@@ -403,7 +441,7 @@ async function askRemote(adapter, call, { deadline, signal, onStart }) {
     code ??= reason;
     control.abort();
   };
-  const timer = setTimeout(() => stop("timed-out"), Math.max(1, deadline - Date.now()));
+  const timer = setTimeout(() => stop("timed-out"), deadline - Date.now());
   const cancel = () => stop("cancelled");
   signal?.addEventListener("abort", cancel, { once: true });
   try {

@@ -66,9 +66,6 @@ export function checkSchema(schema) {
     if (has(node, "type") && (types.length === 0 || types.some((type) => !TYPES.includes(type)))) {
       return `${place}: "type" has an unknown value`;
     }
-    if (!["type", "enum", "const", "anyOf"].some((key) => has(node, key))) {
-      return `${place}: one of "type", "enum", "const", "anyOf" or "$ref" is needed`;
-    }
     for (const key of COUNTS) {
       if (has(node, key) && !(Number.isSafeInteger(node[key]) && node[key] >= 0)) {
         return `${place}: "${key}" must be a whole number from 0`;
@@ -99,7 +96,7 @@ export function checkSchema(schema) {
       }
       if (!isObject(node.properties)) return `${place}: "properties" is missing`;
       const names = Object.keys(node.properties);
-      const required = node.required ?? [];
+      const required = has(node, "required") ? node.required : [];
       if (!Array.isArray(required)) return `${place}: "required" must be a list`;
       const optional = names.find((name) => !required.includes(name));
       if (optional !== undefined) {
@@ -111,7 +108,6 @@ export function checkSchema(schema) {
     } else if (["properties", "required", "additionalProperties"].some((key) => has(node, key))) {
       return `${place}: properties need "type": "object"`;
     }
-    if (types.includes("array") && !has(node, "items")) return `${place}: "items" is missing`;
 
     for (const [name, child] of Object.entries(node.properties ?? {})) {
       const problem = visit(child, `${place}/properties/${name}`);

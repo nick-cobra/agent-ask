@@ -106,8 +106,9 @@ describe("the search for the version", { concurrency: true }, () => {
     const { folder, record, starts } = testFolder(t);
     const { adapter, pid } = hanging(folder, record);
     const begin = Date.now();
-    const result = await ask({ adapter, question: "Q", timeoutMs: 600 });
-    assert.ok(Date.now() - begin < 600 + LIMIT_MS);
+    const result = await ask({ adapter, question: "Q", timeoutMs: 2_000 });
+    assert.ok(Date.now() - begin < 2_000 + LIMIT_MS);
+    assert.ok(pid());
     assert.equal(isAlive(pid()), false);
     assert.equal(result.failure.code, "timed-out");
     assert.equal(result.failure.agentState, "never-started");

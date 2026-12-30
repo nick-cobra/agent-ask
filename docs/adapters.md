@@ -52,7 +52,7 @@ An adapter has either `program` or `request`.
 
 It returns `args`, and optionally `env` (added to the clean environment), `cwd` (the private folder when missing), `input` (the question when missing) and `conversation` (an ID that the adapter chose before the start, so that it is known also after a timeout). The function must start the agent so that it can read only `folders` and `images`, and cannot change anything, start other programs with more rights, or use the network. **The core cannot do this for an adapter.**
 
-When the agent cannot be asked, for example because nobody is signed in, `prepare` returns only `error: { code, text }`. The agent is then not started. This `text` becomes part of the message to the caller, so it must be your own words.
+When the agent cannot be asked, for example because nobody is signed in, `prepare` returns only `error: { code, text }`. The agent is then not started. This `text` becomes part of the message to the caller. The core removes private text from it, as from `error.text` below.
 
 `read` gets `stdout`, `stderr`, `exitCode`, `exitSignal` and `call`. The agent may have failed or been stopped, so the output can be incomplete. It returns:
 

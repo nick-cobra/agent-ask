@@ -54,7 +54,7 @@ async function readInput(stream, signal) {
   } catch (error) {
     if (!signal.aborted) throw error;
     // The call then ends as cancelled, before it uses the question.
-    return text || "(cancelled)";
+    return "(cancelled)";
   }
   return text;
 }

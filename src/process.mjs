@@ -70,23 +70,18 @@ function send(pid, name) {
 class Family {
   #known = new Map();
   #living;
-  #looking = null;
 
   constructor(root) {
     this.root = root;
     this.#living = [root];
   }
 
-  /** Looks once and returns the living members. Joins a look that is already running. */
-  look() {
-    this.#looking ??= this.#lookOnce().finally(() => (this.#looking = null));
-    return this.#looking;
-  }
-
-  async #lookOnce() {
+  /** Looks once and returns the living members. A slow look does not delay the next one. */
+  async look() {
     const table = await processTable();
-    this.#living = table ? this.#findIn(table) : this.#guess();
-    return this.#living;
+    const living = table ? this.#findIn(table) : this.#guess();
+    this.#living = living;
+    return living;
   }
 
   #findIn(table) {

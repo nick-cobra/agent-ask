@@ -255,7 +255,11 @@ test("text before a failure is kept, up to 8 MB", async (t) => {
 test("a failed program gives no answer, also when its adapter missed the failure", async (t) => {
   const { record } = testFolder(t);
   const scenario = { record, output: "looks fine", errorOutput: "broken", exitCode: 3 };
-  for (const read of [({ stdout }) => ({ text: stdout }), ({ stdout }) => JSON.parse(stdout)]) {
+  for (const read of [
+    ({ stdout }) => ({ text: stdout }),
+    ({ stdout }) => ({ text: stdout, error: undefined }),
+    ({ stdout }) => JSON.parse(stdout),
+  ]) {
     const { ok, failure } = await ask({
       adapter: standInAdapter(scenario, { read }),
       question: "Q",
@@ -327,6 +331,48 @@ test("an adapter can refuse before the start", async (t) => {
   assert.deepEqual(starts(), []);
 });
 
+test("the text of an early refusal is cleaned too", async (t) => {
+  const { record } = testFolder(t);
+  const prepare = ({ question }) => ({ error: { text: `cannot ask: ${question.trim()}` } });
+  const adapter = standInAdapter({ record }, { prepare });
+  const { failure } = await ask({ adapter, question: "Is this private?" });
+  assert.equal(failure.code, "other");
+  assert.equal(JSON.stringify(failure).includes("private"), false);
+});
+
+test("a preparation that hangs ends with the call", async (t) => {
+  const { record, starts } = testFolder(t);
+  const adapter = standInAdapter({ record }, { prepare: () => new Promise(() => {}) });
+  const late = await ask({ adapter, question: "Q", timeoutMs: 1_000 });
+  assert.equal(late.failure.code, "timed-out");
+  assert.equal(late.failure.agentState, "never-started");
+  const cancelled = await ask({ adapter, question: "Q", signal: AbortSignal.timeout(1_000) });
+  assert.equal(cancelled.failure.code, "cancelled");
+  assert.deepEqual(starts(), []);
+});
+
+test("a request over HTTP does not start after the time is over", async (t) => {
+  const { supports } = standInAdapter({});
+  const request = () => assert.fail("the question was sent");
+  const now = Date.now();
+  let calls = 0;
+  t.mock.method(Date, "now", () => (calls++ === 0 ? now : now + 5_000));
+  const adapter = { name: "a", supports, request };
+  const { failure } = await ask({ adapter, question: "Q", timeoutMs: 1_000 });
+  assert.equal(failure.code, "timed-out");
+  assert.equal(failure.agentState, "never-started");
+});
+
+test("a version that the adapter cannot read is refused", async (t) => {
+  const { record } = testFolder(t);
+  const readVersion = (output) => JSON.parse(output).version;
+  const { failure } = await ask({
+    adapter: standInAdapter({ record }, { readVersion }),
+    question: "Q",
+  });
+  assert.equal(failure.code, "version-not-supported");
+});
+
 test("a wrong use throws a TypeError and starts nothing", async (t) => {
   const { folder, record, starts } = testFolder(t);
   const adapter = standInAdapter({ record });
@@ -341,6 +387,8 @@ test("a wrong use throws a TypeError and starts nothing", async (t) => {
     { adapter, question: "Q", folders: [join(folder, "missing")] },
     { adapter, question: "Q", images: [folder] },
     { adapter, question: "Q", timeoutMs: 0 },
+    { adapter, question: "Q", signal: {} },
+    { adapter, question: "Q", onStart: 1 },
     { adapter, question: "Q", timeoutMs: Infinity },
     { adapter, question: "Q", model: "--option" },
     { adapter, question: "Q", passEnv: ["AGENT_ASK_NOT_SET"] },
