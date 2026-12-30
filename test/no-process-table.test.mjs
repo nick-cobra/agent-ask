@@ -39,7 +39,10 @@ test("without the process table, a group that ignores the first request is ended
   const { ask } = await import("../src/index.mjs");
   const { record, starts } = testFolder(t);
   const adapter = standInAdapter({ record, hang: true, ignoresTheEnd: true });
+  const begin = performance.now();
   const result = await ask({ adapter, question: "Q", timeoutMs: 5_000 });
+  // It had five seconds after the time of the call.
+  assert.ok(performance.now() - begin >= 5_000 + 5_000);
   assert.equal(result.failure.code, "timed-out");
   assert.deepEqual(result.remainingProcesses, []);
   assert.equal(isAlive(starts()[0].pid), false);
@@ -168,6 +171,34 @@ test("a process that the table shows only after five seconds is asked first", as
   });
   const expected = ["SIGTERM", "SIGKILL"].map((name) => [999_999, name]);
   assert.deepEqual([signals, remaining], [expected, []]);
+});
+
+test("a process that is found at the last moment still gets both signals", async (t) => {
+  for (const isNewEachTime of [false, true]) {
+    const now = performance.now.bind(performance);
+    let pause = 0;
+    const clock = t.mock.method(performance, "now", () => now() + pause);
+    let last;
+    const { signals, remaining } = await runWithTable(t, {
+      during: (pid) => row(pid, 1, pid) + row(999_999, pid, 999_999),
+      later: (pid, looks) => {
+        pause = [0, 6_000][looks] ?? 8_500;
+        if (looks < 3) return null;
+        if (isNewEachTime) return row((last = 999_000 + looks), 1, pid);
+        return looks < 5 ? row(999_999, 1, 999_999) : "";
+      },
+      exists: (pid) => pid > 0,
+    });
+    clock.mock.restore();
+    if (isNewEachTime) {
+      // There is always another one, so it ends without the last one.
+      assert.deepEqual(remaining, [last]);
+      assert.ok(signals.length < 10);
+    } else {
+      const expected = ["SIGTERM", "SIGKILL"].map((name) => [999_999, name]);
+      assert.deepEqual([signals, remaining], [expected, []]);
+    }
+  }
 });
 
 test("a member of the group that the table does not show is ended", async (t) => {

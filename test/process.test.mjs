@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import childProcess, { spawn } from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 import {
   chmodSync,
   existsSync,
@@ -142,6 +143,47 @@ describe("the search for the version", { concurrency: true }, () => {
   });
 });
 
+test("the looks at the processes go on while the output ends", async (t) => {
+  const { folder } = testFolder(t);
+  const file = join(folder, "pid");
+  const { execFile } = childProcess;
+  const { kill } = process;
+  let isAsked = false;
+  let looks = 0;
+  t.mock.method(process, "kill", (pid, name) => {
+    isAsked ||= Boolean(name);
+    return kill.call(process, pid, name);
+  });
+  t.mock.method(childProcess, "execFile", (...args) => {
+    const pid = existsSync(file) && Number(readFileSync(file, "utf8"));
+    if (pid && !isAsked) {
+      try {
+        kill.call(process, pid, 0);
+      } catch {
+        looks++;
+      }
+    }
+    return execFile(...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  // The child goes on writing after the end of the agent.
+  const child = `setInterval(() => process.stdout.write("."), 10)`;
+  const agent = `
+    require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(child)}],
+      { stdio: ["ignore", "inherit", "inherit"] });
+    require("node:fs").writeFileSync(${JSON.stringify(file)}, String(process.pid));
+    setTimeout(() => process.exit(), 500);`;
+  const adapter = standInAdapter({}, { prepare: () => ({ args: ["-e", agent] }) });
+  adapter.program.read = () => ({ text: "a" });
+  assert.equal((await ask({ adapter, question: "Q" })).ok, true);
+  // One of them belongs to the end of the family.
+  assert.ok(looks >= 2, `${looks} looks`);
+});
+
 test("a later error of an async onStart also ends the call", async (t) => {
   const { record, starts } = testFolder(t);
   const mistake = new Error("a mistake of the caller");
@@ -150,7 +192,8 @@ test("a later error of an async onStart also ends the call", async (t) => {
     throw mistake;
   };
   const adapter = standInAdapter({ record, hang: true });
-  await assert.rejects(ask({ adapter, question: "Q", onStart }), mistake);
+  const options = { question: "Q", onStart, timeoutMs: 30_000 };
+  await assert.rejects(ask({ adapter, ...options }), mistake);
   assert.equal(isAlive(starts()[0].pid), false);
 
   let wasStopped = false;
@@ -162,7 +205,7 @@ test("a later error of an async onStart also ends the call", async (t) => {
       }),
     );
   const remote = { name: "a", supports: adapter.supports, request };
-  await assert.rejects(ask({ adapter: remote, question: "Q", onStart }), mistake);
+  await assert.rejects(ask({ adapter: remote, ...options }), mistake);
   assert.equal(wasStopped, true);
 });
 

@@ -231,6 +231,22 @@ test("the limit of the standard input counts bytes and does not wait for its end
   assert.equal(status, 2);
 });
 
+test("the command ends also when an adapter leaves something open", (t) => {
+  const { folder } = testFolder(t);
+  const adapter = join(folder, "adapter.mjs");
+  const supports = JSON.stringify(standInAdapter({}).supports);
+  const request = "() => new Promise(() => setInterval(() => {}, 1_000))";
+  writeFileSync(
+    adapter,
+    `export default { name: "a", supports: ${supports}, request: ${request} };`,
+  );
+  const { status, stderr } = run(["--adapter", adapter, "--timeout", "1", "Q"], {
+    timeout: 30_000,
+  });
+  assert.equal(status, 1);
+  assert.match(stderr, /^agent-ask: timed-out: /);
+});
+
 test("the words before an error line do not complete a private text", (t) => {
   const { folder, record } = testFolder(t);
   const adapter = adapterFile(folder, { record, errorOutput: "blocked", exitCode: 1 });
@@ -239,6 +255,10 @@ test("the words before an error line do not complete a private text", (t) => {
   assert.equal(readError("The agent said: blocked"), fixed);
   // The words alone are not private.
   assert.equal(readError("said"), `${fixed}The agent said: blocked\n`);
+  // The question is among these words, but the line of the instructions is not.
+  const rules = join(folder, "rules");
+  writeFileSync(rules, "The agent said: blocked\n");
+  assert.equal(run(["--adapter", adapter, "--instructions", rules, "agent"]).stderr, fixed);
 });
 
 test("a question from the standard input has a limit", (t) => {

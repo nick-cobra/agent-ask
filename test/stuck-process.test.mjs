@@ -67,6 +67,23 @@ test("a process of the search for the version is reported in every result", asyn
   }
 });
 
+test("a process of the search for the version that has ended is not reported", async (t) => {
+  const { folder, record } = testFolder(t);
+  const childFile = join(folder, "child");
+  const { kill } = process;
+  const signals = t.mock.method(process, "kill", (pid, name) => name || kill.call(process, pid, 0));
+  const adapter = standInAdapter({ record, output: "a", waitMs: 500 });
+  const { prepare } = adapter.program;
+  adapter.program.versionArguments = ["-e", versionWithChild(childFile)];
+  adapter.program.prepare = (call) => {
+    signals.mock.restore();
+    process.kill(Number(readFileSync(childFile, "utf8")), "SIGKILL");
+    return prepare(call);
+  };
+  const { ok, remainingProcesses } = await ask({ adapter, question: "Q" });
+  assert.deepEqual([ok, remainingProcesses], [true, []]);
+});
+
 test("the command names a process that could not be ended", async (t) => {
   const { folder, record } = testFolder(t);
   const childFile = join(folder, "child");
@@ -137,12 +154,15 @@ for (const [name, scenario, jumpAfter] of [
 test("a deletion that never ends does not hold the call", async (t) => {
   const { record } = testFolder(t);
   const { rm } = fsPromises;
-  t.mock.method(fsPromises, "rm", () => new Promise(() => {}));
+  let begin;
+  t.mock.method(fsPromises, "rm", () => {
+    begin = Date.now();
+    return new Promise(() => {});
+  });
   syncBuiltinESMExports();
   const adapter = standInAdapter({ record, output: "a" });
-  const begin = Date.now();
   const { ok, remainingFolder } = await ask({ adapter, question: "Q" });
-  assert.ok(Date.now() - begin < 5_000);
+  assert.ok(Date.now() - begin < 3_000);
   t.mock.restoreAll();
   syncBuiltinESMExports();
   await rm(remainingFolder, { recursive: true });

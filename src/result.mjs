@@ -27,7 +27,7 @@ export function failureText({ code, message, agentError }) {
 /**
  * `detail` is text of the library or of the caller's schema, never of the agent. It is
  * left out when it is private, and so is the error of the agent. Each can also become
- * private together with the words that the command prints before it.
+ * private together with the words before it. These words alone are not private.
  */
 export function failure(
   code,
@@ -35,15 +35,15 @@ export function failure(
 ) {
   const fixed = MESSAGES[code];
   const complete = detail ? `${fixed} ${detail.replace(/\.?$/, ".")}` : fixed;
-  const isHidden = detail && isPrivate(failureText({ code, message: complete }));
+  const print = (message, error) => failureText({ code, message, agentError: error });
+  const isHidden = detail && isPrivate(print(complete), print(fixed));
   const message = isHidden ? fixed : complete;
-  const withError = (text) => isPrivate(failureText({ code, message, agentError: text }));
+  const isErrorHidden = agentError && isPrivate(print(message, agentError), print(message, " "));
   return {
     code,
     agentState,
     message,
-    // The words of the library alone are not private.
-    agentError: agentError && withError(agentError) && !withError(" ") ? "" : agentError,
+    agentError: isErrorHidden ? "" : agentError,
     uncheckedText: "",
     uncheckedTextCut: false,
     ...rest,
@@ -76,18 +76,28 @@ function readEscapes(text) {
   );
 }
 
+function countIn(text, part) {
+  let count = 0;
+  for (let at = text.indexOf(part); at >= 0; at = text.indexOf(part, at + 1)) count++;
+  return count;
+}
+
 /**
  * Returns a function that says whether a text contains private text, also as JSON inside
- * of JSON. A text that is too long to check, or takes too long, counts as private.
+ * of JSON. A text that is too long to check, or takes too long, counts as private. What
+ * stands in `words`, the part that the library wrote, does not count.
  */
 export function privacyCheck(secrets) {
   let texts;
-  return (text) => {
+  return (text, words = "") => {
     if (text.length > MAX_CHECKED_LENGTH) return true;
     const end = performance.now() + MAX_CHECK_MS;
     texts ??= listPrivateTexts(secrets);
     for (let layer = text; ;) {
-      for (const item of texts) if (layer.includes(item) || performance.now() > end) return true;
+      for (const item of texts) {
+        if (layer.includes(item) && countIn(layer, item) > countIn(words, item)) return true;
+        if (performance.now() > end) return true;
+      }
       const inner = readEscapes(layer);
       if (inner === layer) return performance.now() > end;
       layer = inner;

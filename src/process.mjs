@@ -97,7 +97,7 @@ function send(pid, name) {
 }
 
 /** The system can refuse a signal to a process that is alive. */
-function exists(pid) {
+export function exists(pid) {
   try {
     process.kill(pid, 0);
     return true;
@@ -199,6 +199,7 @@ async function endFamily(family) {
   const asked = new Set();
   const forced = new Set();
   let lateSince = null;
+  let lastRounds = 2;
   for (let lateRounds = 0; ; await wait(POLL_MS)) {
     const { members, unsure, hidden } = await family.look();
     // A number below zero means the group.
@@ -206,9 +207,11 @@ async function endFamily(family) {
     const left = [...targets, ...unsure];
     if (left.length === 0) return [];
     const now = performance.now();
+    // A process that a look found at last still gets both signals.
+    const canForce = targets.some((pid) => !forced.has(pid));
     const isOver = left.every((pid) => forced.has(pid))
       ? now - begin >= GIVE_UP_AFTER_MS
-      : lateRounds >= 2 && now - lateSince >= MORE_ROUNDS_MS;
+      : lateRounds >= 2 && now - lateSince >= MORE_ROUNDS_MS && (!canForce || lastRounds-- === 0);
     // The table can still show a process that has ended since then, also the agent.
     if (isOver) return [...new Set(left.filter(exists).map(Math.abs))];
     const isLate = now - begin >= FORCE_AFTER_MS;
@@ -374,12 +377,12 @@ export async function runProgram({
     stopped,
   ]);
   clearTimeout(timer);
-  stopWatching();
   signal?.removeEventListener("abort", cancel);
 
   const complete = () => completeOutput([child.stdout, child.stderr], closed);
   // After an answer, a child can still write something that does not belong to it.
   if (!stopReason) await complete();
+  stopWatching();
   // An agent that is asked to end can still write what it has.
   const completed = ended.then(complete);
   const remaining = await endFamily(family);

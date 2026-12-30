@@ -59,13 +59,17 @@ function message(problem) {
  */
 export function readSchema(schema) {
   let text;
-  let isFinite = true;
-  const look = (_, value) => {
+  let infinite = null;
+  const places = new WeakMap();
+  // JSON calls this with the object that contains the value as "this".
+  function look(key, value) {
+    const place = places.has(this) ? `${places.get(this)}/${key}` : "#";
     // JSON also writes a Number object as a number.
     const plain = isNumberObject(value) ? +value : value;
-    if (typeof plain === "number") isFinite &&= Number.isFinite(plain);
+    if (typeof plain === "object" && plain) places.set(plain, place);
+    if (typeof plain === "number" && !Number.isFinite(plain)) infinite ??= place;
     return plain;
-  };
+  }
   try {
     text = JSON.stringify(schema, look);
   } catch (error) {
@@ -74,7 +78,7 @@ export function readSchema(schema) {
   }
   if (text === undefined) return { problem: "the schema is not a JSON object" };
   // JSON has no such number and would silently make it null.
-  if (!isFinite) return { problem: "the schema contains a number that is too large" };
+  if (infinite) return { problem: `${infinite}: a number that is too large` };
   return { schema: JSON.parse(text) };
 }
 
@@ -292,7 +296,7 @@ export function checkValue(schema, value) {
     if (has(node, "type")) {
       const allowed = [node.type].flat();
       if (!allowed.includes(type) && !(Number.isInteger(item) && allowed.includes("integer")))
-        return wrong("wrong type");
+        return wrong('not the right "type"');
     }
     if (has(node, "enum") && !node.enum.some((option) => same(option, item, checkTime))) {
       return wrong('not in "enum"');
@@ -329,9 +333,9 @@ export function checkValue(schema, value) {
     }
     if (type === "object" && has(node, "properties")) {
       const missing = (node.required ?? []).find((name) => !has(item, name));
-      if (missing !== undefined) return wrong(`"${missing}" is missing`);
+      if (missing !== undefined) return wrong(`"${missing}" is missing, which is "required"`);
       if (Object.keys(item).some((name) => !has(node.properties, name))) {
-        return wrong("has a property that the schema does not know");
+        return wrong('has a property that "additionalProperties" forbids');
       }
       for (const [name, child] of Object.entries(node.properties)) {
         const problem = within(name, visit(child, item[name]));

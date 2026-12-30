@@ -625,6 +625,57 @@ test("a failed continued call names the conversation that the caller gave", asyn
   }
 });
 
+test("an ID that the adapter chose is known when the agent reports none", async (t) => {
+  const { record } = testFolder(t);
+  const { prepare } = standInAdapter({ record }).program;
+  const chosen = (call) => ({ ...prepare(call), conversation: "chosen" });
+  for (const [reported, more] of [
+    [undefined, { conversation: "c-1" }],
+    ["about Q", { keep: true }],
+  ]) {
+    const read = () => ({ conversation: reported, error: { text: "no" } });
+    const adapter = standInAdapter({ record }, { prepare: chosen, read });
+    assert.equal((await ask({ adapter, question: "Q", ...more })).conversation, "chosen");
+  }
+});
+
+test("a change of the schema by an adapter does not change the check", async (t) => {
+  const { record } = testFolder(t);
+  const strict = { ...schema, properties: { good: { $ref: "#/$defs/yes" } } };
+  strict.$defs = { yes: { type: "string", pattern: "^yes$" } };
+  const { prepare } = standInAdapter({ record }).program;
+  const change = (call) => {
+    delete call.schema.$defs;
+    call.schema.properties.good = {};
+    return prepare(call);
+  };
+  const adapter = standInAdapter({ record, output: '{"good":"no"}' }, { prepare: change });
+  const { failure } = await ask({ adapter, question: "Q", schema: strict });
+  assert.equal(failure.code, "schema-mismatch");
+});
+
+test("a forgotten await in an adapter does not end the program", async (t) => {
+  const { record } = testFolder(t);
+  const late = () => new Promise((_, reject) => setImmediate(reject, new Error("no")));
+  const { supports } = standInAdapter({});
+  const outcomes = [
+    () => ({ text: late() }),
+    () => ({ text: "a", usage: late(), model: late(), conversation: late() }),
+    () => ({ error: { text: late() } }),
+    () => ({ error: late() }),
+  ];
+  for (const request of outcomes)
+    await ask({ adapter: { name: "a", supports, request }, question: "Q" });
+  const prepare = () => ({ args: late(), input: late(), cwd: late() });
+  const { failure } = await ask({
+    adapter: standInAdapter({ record }, { prepare }),
+    question: "Q",
+  });
+  assert.equal(failure.code, "other");
+  // A failure that nobody handles would fail this test.
+  await new Promise((resolve) => setTimeout(resolve, 50));
+});
+
 test("the limit of the kept text cuts no character in two", async (t) => {
   const { record } = testFolder(t);
   const read = () => ({ text: `\ufeff${"é".repeat(EIGHT_MB / 2)}` });
@@ -941,7 +992,7 @@ test("an answer that JSON cannot print is refused", async (t) => {
   assert.equal(failure.code, "schema-mismatch");
   const none = standInAdapter({ record }, { read: () => ({ text: "null" }) });
   const { message } = (await ask({ adapter: none, question: "Q", schema: open })).failure;
-  assert.match(message, /#: wrong type/);
+  assert.match(message, /#: not the right "type"/);
 });
 
 test("a version is not read from a cut output, and does not show a passed value", async (t) => {
@@ -1046,7 +1097,11 @@ test("over HTTP, an answer after the time is over does not count", async () => {
 
 test("a reader that hangs does not hold the call", async (t) => {
   const { record } = testFolder(t);
-  const read = () => new Promise(() => {});
+  let readAt;
+  const read = () => {
+    readAt = Date.now();
+    return new Promise(() => {});
+  };
   // Also when the call still has much time.
   for (const [scenario, timeoutMs] of [
     [{ output: "a" }, 60_000],
@@ -1056,6 +1111,7 @@ test("a reader that hangs does not hold the call", async (t) => {
     const adapter = standInAdapter({ record, ...scenario }, { read });
     const { failure, remainingFolder } = await ask({ adapter, question: "Q", timeoutMs });
     assert.ok(Date.now() - begin < 10_000 + 10_000);
+    assert.ok(Date.now() - readAt < 2_500);
     assert.equal(failure.code, "timed-out");
     assert.equal(failure.agentState, scenario.hang ? "stopped" : "ended");
     assert.equal(failure.uncheckedText, "a");

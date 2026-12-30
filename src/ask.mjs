@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkAdapter, WrongUse } from "./adapter.mjs";
 import { readTextFile } from "./file.mjs";
-import { fileIdentity, findProgram, runProgram } from "./process.mjs";
+import { exists, fileIdentity, findProgram, runProgram } from "./process.mjs";
 import { failure, failureCodes, lastErrorLine, privacyCheck } from "./result.mjs";
 import { checkSchema, checkValue, readSchema } from "./schema.mjs";
 
@@ -204,8 +204,7 @@ async function findAgent(program, { environment, cwd, signal, deadline }) {
 function readVersion(program, output) {
   try {
     const version = program.readVersion(output);
-    // As below: the failure of a promise must not end the program.
-    Promise.resolve(version).catch(() => {});
+    ignoreFailures(version);
     return typeof version === "string" ? version : null;
   } catch {
     // The output is not what the adapter knows.
@@ -217,8 +216,8 @@ function readVersion(program, output) {
 function saysYes(question) {
   try {
     const answer = question();
-    // A promise is not a yes, and its failure must not end the program.
-    Promise.resolve(answer).catch(() => {});
+    // A promise is not a yes.
+    ignoreFailures(answer);
     return answer === true;
   } catch {
     return false;
@@ -276,10 +275,16 @@ function hasInfinity(answer) {
   return false;
 }
 
+/** The failure of a promise that an adapter gave by mistake must not end the program. */
+function ignoreFailures(...values) {
+  for (const value of values) Promise.resolve(value).catch(() => {});
+}
+
 /** Accepts only what the contract allows, because this comes from outside the library. */
 function checkOutcome(outcome) {
   const text = (value) => (typeof value === "string" ? value : undefined);
   const { usage, error } = outcome ?? {};
+  ignoreFailures(outcome?.text, outcome?.model, outcome?.conversation, usage, error, error?.text);
   const checked = {
     text: text(outcome?.text) ?? "",
     model: text(outcome?.model) || undefined,
@@ -373,20 +378,22 @@ export async function ask(input) {
     remainingFolder: null,
     failure: null,
   };
+  // The ID that the agent reported, the one that the adapter chose, and the given one.
+  const given = options.conversation;
+  let conversations = [given].filter(Boolean);
   // After a failure, private text of the agent is only in the unchecked text.
   const reported = () => {
     const mustGo = (value) => {
       const json = jsonOf(value);
       return json === null || (value !== null && isPrivate(json));
     };
-    const { answeredModel, agentVersion, usage, conversation } = result;
-    const given = options.conversation ?? null;
+    const { answeredModel, agentVersion, usage } = result;
     return {
       answeredModel:
         answeredModel === "not reported" || mustGo(answeredModel) ? "not reported" : answeredModel,
       agentVersion: mustGo(agentVersion) ? null : agentVersion,
       usage: mustGo(usage) ? null : usage,
-      conversation: mustGo(conversation) ? given : conversation,
+      conversation: conversations.find((id) => id === given || !mustGo(id)) ?? null,
     };
   };
   const fail = (code, more) => {
@@ -397,12 +404,15 @@ export async function ask(input) {
   if (signal?.aborted) return fail("cancelled");
   const unsupported = unsupportedOption(adapter.supports, options);
   if (unsupported) return fail("option-not-supported", { detail: `Option: ${unsupported}.` });
+  let schemaCopy;
   if (options.schema !== undefined) {
     const { schema, problem = checkSchema(schema) } = readSchema(options.schema);
     if (problem) {
       return fail("schema-not-supported", { detail: problem });
     }
     options.schema = schema;
+    // The adapter can change its copy, for example for an agent that knows fewer keywords.
+    schemaCopy = readSchema(schema).schema;
   }
 
   let privateFolder;
@@ -416,7 +426,7 @@ export async function ask(input) {
     question: buildQuestion(instructions, options.question),
     folders,
     images,
-    schema: options.schema,
+    schema: schemaCopy,
     model: options.model,
     effort: options.effort,
     keep: options.keep,
@@ -447,7 +457,8 @@ export async function ask(input) {
   result.answeredModel = outcome.model ?? "not reported";
   result.usage = outcome.usage ?? null;
   if (options.keep) {
-    result.conversation = outcome.conversation ?? options.conversation ?? run.conversation ?? null;
+    conversations = [outcome.conversation, run.conversation, given].filter(Boolean);
+    result.conversation = conversations[0] ?? null;
     result.turnStored = "unknown";
   }
   const { text, cut } = limitText(outcome.text ?? "");
@@ -560,7 +571,8 @@ async function askProgram({ program }, call, { environment, deadline, signal, on
     outputLimit: MAX_OUTPUT_BYTES,
     onStart,
   });
-  const remaining = [...found.remaining, ...run.remaining];
+  // A process of the search for the version can have ended in the meantime.
+  const remaining = [...found.remaining.filter(exists), ...run.remaining];
   if (!run.started) return neverStarted(run.code, { version, detail: run.detail, remaining });
   const outcome = await readOutcome(program, run, call);
   return {
@@ -576,6 +588,7 @@ async function askProgram({ program }, call, { environment, deadline, signal, on
 /** Reads how to start the agent. A wrong input would be noticed only after the start. */
 function readStart(prepared) {
   const { args, cwd, input, conversation, error } = prepared ?? {};
+  ignoreFailures(args, cwd, input);
   if (error) return { error: checkOutcome({ error }).error };
   // Without the right arguments, the agent could start without its limits.
   if (!Array.isArray(args) || args.some((item) => typeof item !== "string")) {

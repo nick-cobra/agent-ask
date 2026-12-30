@@ -77,7 +77,7 @@ test("a name of a definition can have any character that needs no escape", () =>
   });
   for (const name of ["v1+beta", "with space", "größe"]) {
     assert.equal(checkSchema(named(name)), null);
-    assert.match(checkValue(named(name), { a: 1 }), /wrong type/);
+    assert.match(checkValue(named(name), { a: 1 }), /not the right "type"/);
   }
 });
 
@@ -222,7 +222,7 @@ describe("each keyword that limits a value refuses a wrong one", { concurrency: 
     const { kind, ...rest } = good;
     const { failure } = await askFor(t, rest);
     assert.equal(failure.code, "schema-mismatch");
-    assert.match(failure.message, /#: "kind" is missing\.$/);
+    assert.match(failure.message, /#: "kind" is missing, which is "required"\.$/);
   });
   test("a message never repeats text of the answer", () => {
     const problem = checkValue(complete, { ...good, "invented name": 1 });
@@ -395,7 +395,7 @@ test("a very long question does not hide why an answer was refused", async (t) =
     schema: object({ score: { type: "integer" } }),
   });
   assert.equal(failure.code, "schema-mismatch");
-  assert.match(failure.message, /#\/score: wrong type/);
+  assert.match(failure.message, /#\/score: not the right "type"/);
 });
 
 test("a very long chain of definitions is checked quickly", () => {
@@ -406,7 +406,7 @@ test("a very long chain of definitions is checked quickly", () => {
   const begin = workMs();
   assert.equal(checkSchema(schema), null);
   assert.equal(checkValue(schema, { a: 1 }), null);
-  assert.equal(checkValue(schema, { a: "x" }), "#/a: wrong type");
+  assert.equal(checkValue(schema, { a: "x" }), '#/a: not the right "type"');
   assert.ok(workMs() - begin < 2_000);
 });
 
@@ -437,10 +437,10 @@ test("every schema on the way through anyOf must fit", () => {
   for (const a of [2, 5.5, "x"]) assert.match(checkValue(schema, { a }), /#\/a: matches no schema/);
   const own = object({ a: inner });
   assert.match(checkValue(own, { a: 2 }), /#\/a: matches no schema/);
-  assert.match(checkValue(own, { a: 5.5 }), /#\/a: wrong type/);
+  assert.match(checkValue(own, { a: 5.5 }), /#\/a: not the right "type"/);
 });
 
-test("only the JSON of a schema counts, up to 1 MB", async () => {
+test("only the JSON of a schema counts", async () => {
   const hidden = object({}, { required: ["score"] });
   Object.defineProperty(hidden.properties, "score", { value: { type: "integer" } });
   const circle = object({});
@@ -451,7 +451,10 @@ test("only the JSON of a schema counts, up to 1 MB", async () => {
     [object({ a: deep }), /nested too deeply/],
     [hidden, /unknown property "score"/],
     [circle, /not a JSON object/],
-    [object({ a: { const: JSON.parse("1e400") } }), /number that is too large/],
+    [
+      object({ a: { const: JSON.parse("1e400") } }),
+      /#\/properties\/a\/const: a number that is too large/,
+    ],
     [object({ a: { const: new Number(Infinity) } }), /number that is too large/],
   ];
   for (const [schema, message] of cases) {
@@ -480,16 +483,17 @@ test("private text in the message about a schema leaves only the fixed words", a
   t.after(() => delete process.env.PRIVATE_TEXT);
   const schema = object({ billing: object({ customerId: { type: "integer" } }) });
   const fixed = "The answer does not match the schema.";
-  const complete = `${fixed} #/billing/customerId: wrong type.`;
+  const complete = `${fixed} #/billing/customerId: not the right "type".`;
   const cases = {
     customerId: fixed,
     " Id ": fixed,
     "billing/customerId": fixed,
     "schema. #/billing": fixed,
-    "mismatch: The answer": fixed,
     [complete]: fixed,
-    // The fixed words themselves always stay.
-    [fixed]: fixed,
+    // The fixed words themselves are not private.
+    "mismatch: The answer": complete,
+    schema: complete,
+    [fixed]: complete,
     customerID: complete,
   };
   for (const [text, message] of Object.entries(cases)) {
