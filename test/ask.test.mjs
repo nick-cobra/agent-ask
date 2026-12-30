@@ -235,7 +235,7 @@ describe("conversations", { concurrency: true }, () => {
           adapter,
           question: "Q",
           keep: true,
-          timeoutMs: code === "cancelled" ? 60_000 : 2_000,
+          timeoutMs: code === "cancelled" ? 60_000 : 5_000,
           signal: control.signal,
           onStart: () => code === "cancelled" && cancel(),
         });

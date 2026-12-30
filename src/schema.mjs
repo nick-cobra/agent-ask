@@ -31,8 +31,8 @@ const REFERENCE = /^#\/\$defs\/([^/~%]+)$/;
 const MAX_CHECK_MS = 1_000;
 const WORK_BETWEEN_LOOKS = 10_000;
 const SMALL_WORK = 50;
-// How long a pattern takes is not known before, and it can be long also for a short text.
-const PATTERN_WORK = 1_000;
+// A pattern can take long also for a short text, so the time is looked at before each one.
+const PATTERN_WORK = WORK_BETWEEN_LOOKS + 1;
 const MAX_SCHEMA_LENGTH = 1024 * 1024;
 
 const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -321,8 +321,7 @@ export function checkValue(schema, value, show = (name) => name) {
     const way = [];
     let node = top;
     while (true) {
-      // Also finding a long text again takes time, because it is compared.
-      if (spend(sizeOf(item))) return wrong("");
+      if (spend(1)) return wrong("");
       let problem = recall(node, item);
       if (problem === undefined) {
         const before = work;

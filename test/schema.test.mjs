@@ -502,6 +502,21 @@ test("a slow pattern that many ways lead to is used once for each value", () => 
   assert.ok(performance.now() - begin < 2_500);
 });
 
+test("no pattern starts after the time is over", (t) => {
+  const { test: search } = RegExp.prototype;
+  const now = performance.now.bind(performance);
+  let later = 0;
+  t.mock.method(performance, "now", () => now() + later);
+  const uses = t.mock.method(RegExp.prototype, "test", function (text) {
+    if (this.source === "^slow") later += 600;
+    return search.call(this, text);
+  });
+  const list = { type: "array", items: { anyOf: [{ type: "string", pattern: "^slow" }, {}] } };
+  const problem = checkValue(object({ a: list }), { a: ["a", "b", "c", "d", "e"] });
+  assert.match(problem, /too much work/);
+  assert.equal(uses.mock.calls.filter((call) => call.this.source === "^slow").length, 2);
+});
+
 test("only the options before the right one count as work", () => {
   const options = [{ type: "integer" }];
   for (let index = 0; index < 50_000; index++) options.push({ const: `k${index}` });
