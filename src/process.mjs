@@ -186,42 +186,34 @@ class Family {
 }
 
 /**
- * Ends the whole family. Returns the process numbers that are still there. The caller can
- * hold this process at any moment, so no step is left out because of the time: it asks,
- * then forces, and then looks once more.
+ * Ends the whole family. Returns the process numbers that are still there. Each process is
+ * first asked and later forced. The caller can hold this process at any moment, so after
+ * the time is over, there are still two rounds, one for each step, and a last look.
  */
 async function endFamily(family) {
   const begin = performance.now();
   // It can know a child that has lost its parent since then.
   await family.looking;
   const asked = new Set();
-  const ask = (pid) => {
-    if (!asked.has(pid)) send(pid, "SIGTERM");
-    asked.add(pid);
-  };
-  let hasAsked = false;
-  let hasForced = false;
-  for (;;) {
+  for (let lateRounds = 0; ; await wait(POLL_MS)) {
     const { members, unsure, hidden } = await family.look();
     const left = [...new Set([...(hidden ? [family.root] : []), ...members, ...unsure])];
     const time = performance.now() - begin;
     if (left.length === 0) return [];
-    if (hasForced && time >= GIVE_UP_AFTER_MS) {
+    if (lateRounds >= 2 && time >= GIVE_UP_AFTER_MS) {
       // The table can still show a process that has ended since then, also the agent.
       return left.filter((pid) =>
         hidden && pid === family.root ? family.hasGroup() : exists(pid),
       );
     }
-    if (hasAsked && time >= FORCE_AFTER_MS) {
-      for (const pid of members) send(pid, "SIGKILL");
-      if (family.hasGroup()) send(-family.root, "SIGKILL");
-      hasForced = true;
-    } else {
-      members.forEach(ask);
-      if (hidden) ask(-family.root);
-      hasAsked = true;
+    const isLate = time >= FORCE_AFTER_MS;
+    if (isLate) lateRounds++;
+    // A number below zero means the group.
+    for (const pid of hidden ? [...members, -family.root] : members) {
+      if (!asked.has(pid)) send(pid, "SIGTERM");
+      else if (isLate) send(pid, "SIGKILL");
+      asked.add(pid);
     }
-    await wait(POLL_MS);
   }
 }
 

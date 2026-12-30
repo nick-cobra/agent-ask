@@ -28,7 +28,6 @@ const KEYWORDS = new Set([
 const COUNTS = ["minLength", "maxLength", "minItems", "maxItems"];
 const REFERENCE = /^#\/\$defs\/([^/~%]+)$/;
 const MAX_CHECK_MS = 1_000;
-const MAX_SCHEMA_LENGTH = 1024 * 1024;
 
 const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 const has = (object, key) => Object.hasOwn(object, key);
@@ -56,8 +55,7 @@ function message(problem) {
 }
 
 /**
- * Turns a schema into plain JSON, which the caller cannot change later. Its size
- * is limited, because the checks take longer for a larger one.
+ * Turns a schema into plain JSON, which the caller cannot change later.
  */
 export function readSchema(schema) {
   let text;
@@ -77,7 +75,6 @@ export function readSchema(schema) {
   if (text === undefined) return { problem: "the schema is not a JSON object" };
   // JSON has no such number and would silently make it null.
   if (!isFinite) return { problem: "the schema contains a number that is too large" };
-  if (text.length > MAX_SCHEMA_LENGTH) return { problem: "the schema is longer than 1 MB" };
   return { schema: JSON.parse(text) };
 }
 

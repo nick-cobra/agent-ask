@@ -152,6 +152,23 @@ test("without the table, a number that was a member is not signalled", async (t)
   assert.deepEqual([signals, remaining], [[], []]);
 });
 
+test("a process that the table shows only after five seconds is asked first", async (t) => {
+  const now = performance.now.bind(performance);
+  let pause = 0;
+  t.mock.method(performance, "now", () => now() + pause);
+  const { signals, remaining } = await runWithTable(t, {
+    during: (pid) => row(pid, 1, pid) + row(999_999, pid, 999_999),
+    later: (pid, looks) => {
+      if (looks === 0) return null;
+      pause = 6_000;
+      return looks < 3 ? row(999_999, 1, 999_999) : "";
+    },
+    exists: (pid) => pid === 999_999,
+  });
+  const expected = ["SIGTERM", "SIGKILL"].map((name) => [999_999, name]);
+  assert.deepEqual([signals, remaining], [expected, []]);
+});
+
 test("a member of the group that the table does not show is ended", async (t) => {
   const { signals, remaining } = await runWithTable(t, {
     during: (pid) => row(pid, 1, pid),

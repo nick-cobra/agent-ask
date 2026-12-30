@@ -380,13 +380,13 @@ export async function ask(input) {
       return json === null || (value !== null && isPrivate(json));
     };
     const { answeredModel, agentVersion, usage, conversation } = result;
-    const isOwn = conversation === options.conversation;
+    const given = options.conversation ?? null;
     return {
       answeredModel:
         answeredModel === "not reported" || mustGo(answeredModel) ? "not reported" : answeredModel,
       agentVersion: mustGo(agentVersion) ? null : agentVersion,
       usage: mustGo(usage) ? null : usage,
-      conversation: !isOwn && mustGo(conversation) ? null : conversation,
+      conversation: mustGo(conversation) ? given : conversation,
     };
   };
   const fail = (code, more) => {
@@ -407,7 +407,8 @@ export async function ask(input) {
 
   let privateFolder;
   try {
-    privateFolder = await realpath(await mkdtemp(join(tmpdir(), "agent-ask-")));
+    // In this order, no folder is left when one of the two fails.
+    privateFolder = await mkdtemp(join(await realpath(tmpdir()), "agent-ask-"));
   } catch (error) {
     return fail("other", { detail: `No temporary folder could be created: ${error.code}.` });
   }

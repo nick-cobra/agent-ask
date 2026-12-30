@@ -269,10 +269,12 @@ const skip = process.getuid() === 0;
 
 test("a folder that could not be deleted is named, also with --json", { skip }, (t) => {
   const { folder, record } = testFolder(t);
-  const adapter = adapterFile(folder, { record, output: "Yes." });
-  writeFileSync(
-    adapter,
-    `${readFileSync(adapter, "utf8").replace("export default", "const adapter =")}
+  // The private folder of a call with this adapter cannot be deleted.
+  const lockingAdapter = (scenario) => {
+    const adapter = adapterFile(folder, { record, ...scenario });
+    writeFileSync(
+      adapter,
+      `${readFileSync(adapter, "utf8").replace("export default", "const adapter =")}
 import { mkdirSync, writeFileSync } from "node:fs";
 const { prepare } = adapter.program;
 adapter.program.prepare = (call) => {
@@ -283,14 +285,35 @@ adapter.program.prepare = (call) => {
 };
 import { chmodSync } from "node:fs";
 export default adapter;\n`,
-  );
+    );
+    return adapter;
+  };
+  const readPath = (stderr) => {
+    const [, path] = /^This folder could not be deleted: (.+)$/m.exec(stderr);
+    chmodSync(join(path, "locked"), 0o700);
+    rmSync(path, { recursive: true });
+    return path;
+  };
+  const adapter = lockingAdapter({ output: "Yes." });
   for (const more of [[], ["--json"]]) {
     const { status, stderr } = run(["--adapter", adapter, ...more, "Q"]);
     assert.equal(status, 0);
-    const [, path] = /^This folder could not be deleted: (.+)\n$/.exec(stderr);
-    chmodSync(join(path, "locked"), 0o700);
-    rmSync(path, { recursive: true });
+    assert.equal(stderr, `This folder could not be deleted: ${readPath(stderr)}\n`);
   }
+  // The question occurs in the path, and in the error line of the agent.
+  const failing = lockingAdapter({ errorOutput: "[limit-reached] see /help", exitCode: 1 });
+  const text = run(["--adapter", failing, "/"]);
+  assert.equal(text.status, 1);
+  assert.equal(
+    text.stderr,
+    "agent-ask: limit-reached: The usage limit of the agent is reached.\n" +
+      `This folder could not be deleted: ${readPath(text.stderr)}\n`,
+  );
+  const json = run(["--adapter", failing, "--json", "/"]);
+  assert.equal(json.status, 1);
+  const { remainingFolder, failure } = JSON.parse(json.stdout);
+  assert.equal(remainingFolder, readPath(json.stderr));
+  assert.deepEqual([failure.code, failure.agentError], ["limit-reached", ""]);
 });
 
 describe("an error line of the agent that repeats private text", () => {

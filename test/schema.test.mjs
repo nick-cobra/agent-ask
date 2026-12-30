@@ -332,6 +332,30 @@ test("very many names, a very long name and very many lines do not delay a failu
   assert.ok(failure.message.length < 100);
 });
 
+test("the size of a description changes nothing", async (t) => {
+  const description = "d".repeat(2 * 1024 * 1024);
+  const large = object({ score: { type: "integer", description } });
+  const adapter = standInAdapter({ record: testFolder(t).record, output: '{"score":1}' });
+  const { ok, answer } = await ask({ adapter, question: "Q", schema: large });
+  assert.deepEqual([ok, answer], [true, { score: 1 }]);
+});
+
+test("the time to read the private texts counts too", (t) => {
+  let time = 0;
+  t.mock.method(performance, "now", () => time);
+  const secrets = {
+    // As with a question of very many lines.
+    get question() {
+      time += 200;
+      return "Q";
+    },
+    instructions: [],
+    values: [],
+  };
+  const isPrivate = privacyCheck(secrets);
+  assert.deepEqual([isPrivate("text"), isPrivate("text")], [true, false]);
+});
+
 test("a very long question does not hide why an answer was refused", async (t) => {
   const { record } = testFolder(t);
   const lines = Array.from({ length: 250_000 }, (_, index) => `line ${index} of a long change`);
@@ -404,7 +428,6 @@ test("only the JSON of a schema counts, up to 1 MB", async () => {
     [circle, /not a JSON object/],
     [object({ a: { const: JSON.parse("1e400") } }), /number that is too large/],
     [object({ a: { const: new Number(Infinity) } }), /number that is too large/],
-    [object({}, { title: "t".repeat(1024 * 1024) }), /longer than 1 MB/],
   ];
   for (const [schema, message] of cases) {
     const { failure } = await ask({ adapter: standInAdapter({}), question: "Q", schema });

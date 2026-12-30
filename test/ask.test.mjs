@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { ask, failureCodes } from "../src/index.mjs";
@@ -468,6 +470,26 @@ test("a temporary folder that cannot be created is a failure", async (t) => {
   assert.equal(wasStarted(), false);
 });
 
+test("no private folder is left when its real path is not known", async (t) => {
+  const { folder, record } = testFolder(t);
+  const { TMPDIR } = process.env;
+  t.after(() => (TMPDIR === undefined ? delete process.env.TMPDIR : (process.env.TMPDIR = TMPDIR)));
+  process.env.TMPDIR = join(folder, "temporary");
+  mkdirSync(process.env.TMPDIR);
+  const error = Object.assign(new Error("no"), { code: "EIO" });
+  t.mock.method(fsPromises, "realpath", () => Promise.reject(error));
+  syncBuiltinESMExports();
+  const { failure, remainingFolder } = await ask({
+    adapter: standInAdapter({ record }),
+    question: "Q",
+  });
+  t.mock.restoreAll();
+  syncBuiltinESMExports();
+  assert.match(failure.message, /temporary folder .*EIO/);
+  assert.equal(remainingFolder, null);
+  assert.deepEqual(readdirSync(process.env.TMPDIR), []);
+});
+
 test("an empty part of PATH is not the current folder", async (t) => {
   const { folder } = testFolder(t);
   writeFileSync(join(folder, "agent"), "#!/bin/sh\n", { mode: 0o755 });
@@ -584,7 +606,8 @@ test("a call that never started keeps the conversation that the caller gave", as
 
 test("a failed continued call names the conversation that the caller gave", async (t) => {
   const { record } = testFolder(t);
-  for (const conversation of [undefined, ""]) {
+  // The last one is another ID with private text.
+  for (const conversation of [undefined, "", "about c-1"]) {
     const read = () => ({ conversation, error: { text: "no" } });
     const adapter = standInAdapter({ record }, { read });
     const result = await ask({ adapter, question: "c-1", conversation: "c-1" });

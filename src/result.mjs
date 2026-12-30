@@ -70,8 +70,8 @@ export function privacyCheck(secrets) {
   let texts;
   return (text) => {
     if (text.length > MAX_CHECKED_LENGTH) return true;
-    texts ??= listPrivateTexts(secrets);
     const end = performance.now() + MAX_CHECK_MS;
+    texts ??= listPrivateTexts(secrets);
     for (let layer = text; ;) {
       for (const item of texts) if (layer.includes(item) || performance.now() > end) return true;
       const inner = readEscapes(layer);
