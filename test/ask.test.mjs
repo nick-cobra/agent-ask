@@ -438,6 +438,19 @@ test("a name in the schema that is also the question is not in the message", asy
   }
 });
 
+test("a reader that hangs does not hold the call", async (t) => {
+  const { record } = testFolder(t);
+  const read = () => new Promise(() => {});
+  for (const scenario of [{ output: "a" }, { output: "a", hang: true }]) {
+    const adapter = standInAdapter({ record, ...scenario }, { read });
+    const { failure, remainingFolder } = await ask({ adapter, question: "Q", timeoutMs: 1_500 });
+    assert.equal(failure.code, "timed-out");
+    assert.equal(failure.agentState, scenario.hang ? "stopped" : "ended");
+    assert.equal(failure.uncheckedText, "a");
+    assert.equal(remainingFolder, null);
+  }
+});
+
 test("a number that JSON cannot represent is refused", async (t) => {
   const { record } = testFolder(t);
   const number = { ...schema, properties: { good: { type: "number" } } };
@@ -501,6 +514,10 @@ test("a wrong use throws a TypeError and starts nothing", async (t) => {
     { adapter: { ...adapter, name: "" }, question: "Q" },
     { adapter: { ...adapter, request() {} }, question: "Q" },
   ];
+  const locked = join(folder, "locked");
+  writeFileSync(locked, "", { mode: 0o000 });
+  // The administrator can read every file, so this case needs another user.
+  if (process.getuid() !== 0) wrong.push({ adapter, question: "Q", instructions: [locked] });
   for (const options of wrong) await assert.rejects(ask(options), TypeError);
   assert.deepEqual(starts(), []);
 });

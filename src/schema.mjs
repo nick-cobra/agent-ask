@@ -99,7 +99,9 @@ export function checkSchema(schema) {
       if (!isObject(node.properties)) return `${place}: "properties" is missing`;
       const names = Object.keys(node.properties);
       const required = has(node, "required") ? node.required : [];
-      if (!Array.isArray(required)) return `${place}: "required" must be a list`;
+      if (!Array.isArray(required) || required.some((name) => typeof name !== "string")) {
+        return `${place}: "required" must be a list of texts`;
+      }
       const optional = names.find((name) => !required.includes(name));
       if (optional !== undefined) {
         return `${place}: "${optional}" must be in "required"; use null for a value that can be absent`;

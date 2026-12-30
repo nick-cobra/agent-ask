@@ -13,6 +13,7 @@ export const MAX_ANSWER_BYTES = 8 * 1024 * 1024;
 const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 const VERSION_TIMEOUT_MS = 20_000;
 const MAX_VERSION_BYTES = 64 * 1024;
+const READ_TIMEOUT_MS = 500;
 const DELETE_TIMEOUT_MS = 1_000;
 
 const PASSED_VARIABLES = [
@@ -158,13 +159,14 @@ async function findAgent(program, { environment, cwd, signal, deadline }) {
   // The search for the program and its version together get this time.
   const versionDeadline = Math.min(deadline, Date.now() + VERSION_TIMEOUT_MS);
   // One absolute path for both starts, so the checked program is the one that is asked.
-  const { value: command, code } = await withinCall(
-    findProgram(program.command, environment.PATH),
-    { deadline: versionDeadline, signal },
-  );
+  const searching = findProgram(program.command, environment.PATH).then(async (command) => ({
+    command,
+    identity: command && (await fileIdentity(command)),
+  }));
+  const { value, code } = await withinCall(searching, { deadline: versionDeadline, signal });
   if (code) return refused(code);
+  const { command, identity } = value;
   if (!command) return refused("not-installed");
-  const identity = await fileIdentity(command);
   const run = await runProgram({
     command,
     args: program.versionArguments,
@@ -236,16 +238,22 @@ function checkOutcome(outcome) {
   return checked;
 }
 
-async function readOutcome(program, run, call) {
+async function readOutcome(program, run, call, deadline) {
   const error = { text: run.stderr };
+  const unread = () => ({ ...checkOutcome({ text: run.stdout, error }), unread: true });
   try {
-    const outcome = await program.read({ ...run, call });
+    // The output of a stopped agent is read after the end of the call, but not for long.
+    const { value: outcome, code } = await withinCall(
+      (async () => program.read({ ...run, call }))(),
+      { deadline: Math.max(deadline, Date.now() + READ_TIMEOUT_MS) },
+    );
+    if (code) return { ...unread(), late: true };
     // A failed program never gives an answer, also when its adapter missed the failure.
     const failed = run.exitCode !== 0 && !outcome?.error;
     return checkOutcome(failed ? { ...outcome, error } : outcome);
   } catch {
     // An agent that fails or is stopped can leave output that its adapter cannot read.
-    return { ...checkOutcome({ text: run.stdout, error }), unread: true };
+    return unread();
   }
 }
 
@@ -272,7 +280,12 @@ export async function ask(input) {
   const folders = await Promise.all(options.folders.map((path) => realPath(path, "folder")));
   const images = await Promise.all(options.images.map((path) => realPath(path, "image")));
   const instructions = await Promise.all(
-    options.instructions.map(async (path) => readFile(await realPath(path, "file"), "utf8")),
+    options.instructions.map(async (path) => {
+      const file = await realPath(path, "file");
+      return readFile(file, "utf8").catch(() => {
+        throw new WrongUse(`file cannot be read: ${path}`);
+      });
+    }),
   );
   const environment = childEnvironment(options.passEnv);
   const secrets = {
@@ -455,13 +468,14 @@ async function askProgram({ program }, call, { environment, deadline, signal, on
   });
   const remaining = [...found.remaining, ...run.remaining];
   if (!run.started) return neverStarted(run.code, { version, remaining });
+  const outcome = await readOutcome(program, run, call, deadline);
   return {
     version,
     remaining,
     agentState: run.stopped ? "stopped" : "ended",
-    code: run.stopped,
+    code: run.stopped ?? (outcome.late ? "timed-out" : null),
     conversation: prepared.conversation,
-    outcome: await readOutcome(program, run, call),
+    outcome,
   };
 }
 

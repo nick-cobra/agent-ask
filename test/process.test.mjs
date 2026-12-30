@@ -191,6 +191,14 @@ test("a program that is replaced after its version was read is not asked", async
   assert.equal(failure.agentState, "never-started");
 });
 
+test("what a child writes after the end of the agent is not in the answer", async (t) => {
+  const { record } = testFolder(t);
+  const adapter = standInAdapter({ record, lateChild: true, output: "yes" });
+  const { answer, remainingProcesses } = await ask({ adapter, question: "Q" });
+  assert.equal(answer, "yes");
+  assert.deepEqual(remainingProcesses, []);
+});
+
 test("the private folder is gone after an answer and after a failure", async (t) => {
   const { record, starts } = testFolder(t);
   const before = new Set(readdirSync(tmpdir()));

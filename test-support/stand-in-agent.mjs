@@ -25,6 +25,15 @@ const record = {
   files: readdirSync("."),
 };
 
+if (scenario.lateChild) {
+  // Writes to the output of the agent when it is asked to end.
+  const child =
+    "process.on('SIGTERM',()=>{console.log('late');process.exit()});setInterval(()=>{},1000);process.send(1)";
+  const started = spawn(process.execPath, ["-e", child], { stdio: ["ignore", 1, 2, "ipc"] });
+  await new Promise((resolve) => started.once("message", resolve));
+  started.disconnect();
+  started.unref();
+}
 if (scenario.groupChild) {
   record.child = spawn("/bin/sleep", ["60"], { stdio: "ignore" }).pid;
 }

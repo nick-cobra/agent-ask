@@ -152,6 +152,10 @@ describe("a schema outside the accepted part is refused with its place", () => {
     "another top level": [{ type: "array", items: text }, /the top level/],
     "a wrong pattern": [object({ a: { type: "string", pattern: "(" } }), /"pattern"/],
     "a wrong limit": [object({ a: { type: "string", maxLength: -1 } }), /"maxLength"/],
+    "no text in required": [
+      object({}, { required: [{ toString: null }] }),
+      /"required" must be a list/,
+    ],
     "no list in required": [object({}, { required: null }), /"required" must be a list/],
     "a wrong required": [object({}, { required: "a" }), /"required" must be a list/],
     "no schema": [null, /not a JSON object/],

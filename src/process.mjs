@@ -10,8 +10,10 @@ const LOOK_TIMEOUT_MS = 1_000;
 const FORCE_AFTER_MS = 5_000;
 // With one last look, the end of the output and the deletion of the folder, a
 // call still returns within 10 seconds.
-const GIVE_UP_AFTER_MS = 7_500;
+const GIVE_UP_AFTER_MS = 6_500;
 const POLL_MS = 50;
+const DRAIN_QUIET_MS = 50;
+const DRAIN_LIMIT_MS = 500;
 const ERROR_OUTPUT_BYTES = 1024 * 1024;
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -167,7 +169,7 @@ function collectStart(stream, limit, onOverflow) {
   let bytes = 0;
   let text = "";
   stream.on("data", (chunk) => {
-    if (bytes > limit) return;
+    if (bytes > limit || stream.isComplete) return;
     text += decoder.write(chunk.subarray(0, limit - bytes));
     bytes += chunk.length;
     if (bytes > limit) onOverflow();
@@ -179,10 +181,28 @@ function collectStart(stream, limit, onOverflow) {
 function collectEnd(stream, limit) {
   let kept = Buffer.alloc(0);
   stream.on("data", (chunk) => {
+    if (stream.isComplete) return;
     kept = Buffer.concat([kept, chunk]);
     if (kept.length > 2 * limit) kept = kept.subarray(-limit);
   });
   return () => kept.subarray(-limit).toString("utf8");
+}
+
+/**
+ * Waits until everything that the program wrote before its end has arrived.
+ * What a child of it writes later is read, so that it does not wait, but not kept.
+ */
+async function completeOutput(streams, closed) {
+  const end = Date.now() + DRAIN_LIMIT_MS;
+  let quiet = false;
+  while (!quiet && Date.now() < end) {
+    quiet = true;
+    const arrived = () => (quiet = false);
+    for (const stream of streams) stream.on("data", arrived);
+    if (await Promise.race([closed.then(() => true), wait(DRAIN_QUIET_MS)])) quiet = true;
+    for (const stream of streams) stream.off("data", arrived);
+  }
+  for (const stream of streams) stream.isComplete = true;
 }
 
 /**
@@ -250,6 +270,8 @@ export async function runProgram({
   clearInterval(watch);
   signal?.removeEventListener("abort", cancel);
 
+  // Before the end of the children, because they can still write something then.
+  await completeOutput([child.stdout, child.stderr], closed);
   const remaining = await endFamily(family);
   // After the end of the family nothing can write any more. The short limit is
   // for a process that could not be ended and still holds the output open.
