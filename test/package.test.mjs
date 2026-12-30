@@ -13,7 +13,8 @@ function run(folder, ...args) {
   const { status, stdout, stderr } = spawnSync(
     process.execPath,
     [join(folder, "bin", "agent-ask.mjs"), ...args],
-    { encoding: "utf8" },
+    // Another folder, so the command cannot find its files by accident.
+    { encoding: "utf8", cwd: tmpdir() },
   );
   return { status, stdout, stderr };
 }
@@ -27,18 +28,21 @@ test("--version prints the version in package.json", () => {
 });
 
 test("--help prints one line that says what the command is for", () => {
-  const { status, stdout, stderr } = run(root, "--help");
-  assert.equal(status, 0);
-  assert.match(stdout, /^agent-ask: ask .+\n$/);
-  assert.equal(stderr, "");
+  assert.deepEqual(run(root, "--help"), {
+    status: 0,
+    stdout:
+      "agent-ask: ask an AI coding agent for an opinion, without letting it change anything.\n",
+    stderr: "",
+  });
 });
 
 for (const args of [[], ["What is this?"], ["--version", "extra"]]) {
   test(`any other call is refused: ${JSON.stringify(args)}`, () => {
-    const { status, stdout, stderr } = run(root, ...args);
-    assert.equal(status, 2);
-    assert.equal(stdout, "");
-    assert.match(stderr, /not available/);
+    assert.deepEqual(run(root, ...args), {
+      status: 2,
+      stdout: "",
+      stderr: "agent-ask: asking an agent is not available in this version yet.\n",
+    });
   });
 }
 
@@ -53,5 +57,9 @@ test("the command works from a plain copy of the published files", (t) => {
   for (const name of ["package.json", ...manifest.files]) {
     cpSync(join(root, name), join(copy, name), { recursive: true });
   }
-  assert.equal(run(copy, "--version").stdout, `${manifest.version}\n`);
+  assert.deepEqual(run(copy, "--version"), {
+    status: 0,
+    stdout: `${manifest.version}\n`,
+    stderr: "",
+  });
 });
