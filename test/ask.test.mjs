@@ -339,6 +339,38 @@ test("an adapter can refuse before the start", async (t) => {
   assert.equal(wasStarted(), false);
 });
 
+test("an error while an adapter prepares the start is a failure", async (t) => {
+  const { record, wasStarted } = testFolder(t);
+  const fails = () => {
+    throw new Error("EACCES: /some/folder");
+  };
+  for (const prepare of [fails, async () => fails()]) {
+    const { failure } = await ask({
+      adapter: standInAdapter({ record }, { prepare }),
+      question: "Q",
+    });
+    assert.deepEqual([failure.code, failure.agentState], ["other", "never-started"]);
+    assert.equal(failure.agentError, "EACCES: /some/folder");
+  }
+  assert.equal(wasStarted(), false);
+});
+
+test("an adapter gets the environment from the beginning of the call", async (t) => {
+  const { record } = testFolder(t);
+  t.after(() => delete process.env.AGENT_ASK_ACCOUNT);
+  const seen = [];
+  const prepare = ({ callerEnvironment }) => {
+    seen.push(callerEnvironment.AGENT_ASK_ACCOUNT);
+    return { error: { text: "enough" } };
+  };
+  const calls = ["one", "two"].map((account) => {
+    process.env.AGENT_ASK_ACCOUNT = account;
+    return ask({ adapter: standInAdapter({ record }, { prepare }), question: "Q" });
+  });
+  await Promise.all(calls);
+  assert.deepEqual(seen.sort(), ["one", "two"]);
+});
+
 test("the text of an early refusal is cleaned too", async (t) => {
   const { record } = testFolder(t);
   const prepare = ({ question }) => ({ error: { text: `cannot ask: ${question.trim()}` } });

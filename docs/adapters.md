@@ -49,10 +49,13 @@ An adapter has either `program` or `request`.
 | `keep`                      | False: the agent must not store the conversation.              |
 | `conversation`              | The ID of the conversation to continue, or undefined.          |
 | `privateFolder`             | An empty folder for this call. The core deletes it afterwards. |
+| `callerEnvironment`         | The environment of the caller when the call began.             |
 
 It returns `args`, and optionally `env` (added to the clean environment), `cwd` (the private folder when missing), `input` (the question when missing) and `conversation` (an ID that the adapter chose before the start, so that it is known also after a timeout). The function must start the agent so that it can read only `folders` and `images`, and cannot change anything, start other programs with more rights, or use the network. **The core cannot do this for an adapter.**
 
-When the agent cannot be asked, for example because nobody is signed in, `prepare` returns only `error: { code, text }`. The agent is then not started. The caller gets this `text` in `agentError`. The core removes private text from it, as from `error.text` below.
+Use `callerEnvironment` instead of `process.env` to find the agent's own settings, because the caller can change its environment while the call runs. Do not give the agent more of it than it needs.
+
+When the agent cannot be asked, for example because nobody is signed in, `prepare` returns only `error: { code, text }`. An error that it throws has the same effect, without a code. The agent is then not started. The caller gets this `text` in `agentError`. The core removes private text from it, as from `error.text` below.
 
 `read` gets `stdout`, `stderr`, `exitCode`, `exitSignal` and `call`. The agent may have failed or been stopped, so the output can be incomplete. It returns:
 

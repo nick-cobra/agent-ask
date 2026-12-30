@@ -309,6 +309,7 @@ export async function ask(input) {
   const deadline = performance.now() + options.timeoutMs;
   const { adapter, signal } = options;
   // Read before the first wait, because the caller can change its environment then.
+  const callerEnvironment = { ...process.env };
   const environment = childEnvironment(options.passEnv);
   const values = options.passEnv.map((name) => process.env[name]);
   const folders = await Promise.all(options.folders.map((path) => realPath(path, "folder")));
@@ -388,6 +389,7 @@ export async function ask(input) {
     keep: options.keep,
     conversation: options.conversation,
     privateFolder,
+    callerEnvironment,
   };
   let run;
   try {
@@ -495,7 +497,9 @@ async function askProgram({ program }, call, { environment, deadline, signal, on
   const { version } = found;
 
   const preparing = (async () => {
-    const prepared = await program.prepare(call);
+    const prepared = await (async () => program.prepare(call))().catch((error) => ({
+      error: { text: textOf(error) },
+    }));
     // An update can replace the program after its version was read.
     return { prepared, replaced: (await fileIdentity(found.command)) !== found.identity };
   })();
