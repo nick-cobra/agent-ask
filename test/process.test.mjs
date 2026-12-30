@@ -248,7 +248,7 @@ test("output over the limit is noticed also when it arrives after the end", asyn
       cwd: process.cwd(),
       env: {},
       input: "",
-      deadline: Date.now() + 10_000,
+      deadline: performance.now() + 10_000,
       outputLimit: 1_000,
     });
   const runs = await Promise.all(Array.from({ length: 8 }, start));
@@ -268,7 +268,7 @@ test("a complete last line at the limit of the error output is kept", async () =
       cwd: process.cwd(),
       env: {},
       input: "",
-      deadline: Date.now() + 10_000,
+      deadline: performance.now() + 10_000,
       outputLimit: 2 * limit,
     });
     return stderr.trim();

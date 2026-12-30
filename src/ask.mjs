@@ -158,7 +158,7 @@ async function findAgent(program, { environment, cwd, signal, deadline }) {
     return refused("version-not-supported", { detail: `System: ${process.platform}.` });
   }
   // The search for the program and its version together get this time.
-  const versionDeadline = Math.min(deadline, Date.now() + VERSION_TIMEOUT_MS);
+  const versionDeadline = Math.min(deadline, performance.now() + VERSION_TIMEOUT_MS);
   // One absolute path for both starts, so the checked program is the one that is asked.
   const searching = findProgram(program.command, environment.PATH).then(async (command) => ({
     command,
@@ -185,10 +185,10 @@ async function findAgent(program, { environment, cwd, signal, deadline }) {
   }
   // A cut output could hide the part that shows another version.
   const version = run.exitCode === 0 && !run.tooLarge ? readVersion(program, run.stdout) : null;
-  const isSafe = Boolean(version) && isSafeVersion(program, version);
+  const isSafe = Boolean(version) && saysYes(() => program.isSafeVersion(version));
   // Both can also happen after the end of the program.
   if (signal?.aborted) return refused("cancelled", { remaining });
-  if (Date.now() >= versionDeadline) return refused("timed-out", { remaining });
+  if (performance.now() >= versionDeadline) return refused("timed-out", { remaining });
   if (!version) {
     return refused("version-not-supported", { detail: "It could not be read.", remaining });
   }
@@ -207,10 +207,13 @@ function readVersion(program, output) {
   }
 }
 
-/** Only a clear yes counts. */
-function isSafeVersion(program, version) {
+/** Asks a function of an adapter for yes or no. Only a clear yes counts. */
+function saysYes(question) {
   try {
-    return program.isSafeVersion(version) === true;
+    const answer = question();
+    // A promise is not a yes, and its failure must not end the program.
+    Promise.resolve(answer).catch(() => {});
+    return answer === true;
   } catch {
     return false;
   }
@@ -220,7 +223,10 @@ function isSafeVersion(program, version) {
 async function withinCall(promise, { deadline, signal }) {
   let stop;
   const stopped = new Promise((resolve) => (stop = resolve));
-  const timer = setTimeout(() => stop({ code: "timed-out" }), Math.max(0, deadline - Date.now()));
+  const timer = setTimeout(
+    () => stop({ code: "timed-out" }),
+    Math.max(0, deadline - performance.now()),
+  );
   const cancel = () => stop({ code: "cancelled" });
   signal?.addEventListener("abort", cancel, { once: true });
   if (signal?.aborted) cancel();
@@ -228,7 +234,7 @@ async function withinCall(promise, { deadline, signal }) {
     const first = await Promise.race([promise.then((value) => ({ value })), stopped]);
     // A result that comes too late does not count.
     if (signal?.aborted) return { code: "cancelled" };
-    return Date.now() >= deadline ? { code: "timed-out" } : first;
+    return performance.now() >= deadline ? { code: "timed-out" } : first;
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", cancel);
@@ -270,7 +276,7 @@ async function readOutcome(program, run, call) {
     // Everything is there already, so this must not hold the call.
     const { value: outcome, code } = await withinCall(
       (async () => program.read({ ...run, call }))(),
-      { deadline: Date.now() + READ_TIMEOUT_MS },
+      { deadline: performance.now() + READ_TIMEOUT_MS },
     );
     if (code) return { ...unread(), late: true };
     // A failed program never gives an answer, also when its adapter missed the failure.
@@ -283,7 +289,7 @@ async function readOutcome(program, run, call) {
 }
 
 function sameModel(adapter, requested, reported) {
-  return requested === reported || Boolean(adapter.isAlias?.(requested, reported));
+  return requested === reported || saysYes(() => adapter.isAlias?.(requested, reported));
 }
 
 function limitText(text) {
@@ -300,7 +306,7 @@ function limitText(text) {
 /** Asks one question. Resolves with a result, also when the agent fails. */
 export async function ask(input) {
   const options = readOptions(input);
-  const deadline = Date.now() + options.timeoutMs;
+  const deadline = performance.now() + options.timeoutMs;
   const { adapter, signal } = options;
   // Read before the first wait, because the caller can change its environment then.
   const environment = childEnvironment(options.passEnv);
@@ -338,7 +344,8 @@ export async function ask(input) {
   };
   // After a failure, private text of the agent is only in the unchecked text.
   const reported = () => {
-    const isPrivate = (value) => hasPrivateText(JSON.stringify(value), secrets);
+    const isPrivate = (value) =>
+      value !== null && value !== "not reported" && hasPrivateText(JSON.stringify(value), secrets);
     const { answeredModel, agentVersion, usage, conversation } = result;
     const isOwn = conversation === options.conversation;
     return {
@@ -527,7 +534,7 @@ async function askProgram({ program }, call, { environment, deadline, signal, on
 async function askRemote(adapter, call, { deadline, signal, onStart }) {
   // Both can have happened before anything listened.
   if (signal?.aborted) return { agentState: "never-started", code: "cancelled" };
-  if (Date.now() >= deadline) return { agentState: "never-started", code: "timed-out" };
+  if (performance.now() >= deadline) return { agentState: "never-started", code: "timed-out" };
   const control = new AbortController();
   let code = null;
   const stopped = new Promise((resolve) => {
@@ -537,7 +544,7 @@ async function askRemote(adapter, call, { deadline, signal, onStart }) {
     code ??= reason;
     control.abort();
   };
-  const timer = setTimeout(() => stop("timed-out"), deadline - Date.now());
+  const timer = setTimeout(() => stop("timed-out"), deadline - performance.now());
   const cancel = () => stop("cancelled");
   signal?.addEventListener("abort", cancel, { once: true });
   try {
@@ -553,10 +560,10 @@ async function askRemote(adapter, call, { deadline, signal, onStart }) {
     }
     await Promise.race([answer, stopped]);
     // An adapter that ends properly after the abort can still report what it has.
-    const last = await withinCall(answer, { deadline: Date.now() + READ_TIMEOUT_MS });
+    const last = await withinCall(answer, { deadline: performance.now() + READ_TIMEOUT_MS });
     const outcome = checkOutcome(last.value);
     // Busy code can delay the timer, but not the end of the time.
-    if (Date.now() >= deadline) stop("timed-out");
+    if (performance.now() >= deadline) stop("timed-out");
     return { agentState: code ? "stopped" : "ended", code, outcome };
   } finally {
     clearTimeout(timer);

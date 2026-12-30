@@ -188,6 +188,7 @@ function typeOf(value) {
 function same(a, b) {
   if (typeOf(a) !== typeOf(b)) return false;
   if (typeof a !== "object" || a === null) return a === b;
+  if (Array.isArray(a) && a.length !== b.length) return false;
   const keys = Object.keys(a);
   return (
     keys.length === Object.keys(b).length &&

@@ -34,9 +34,9 @@ test("the time for finding the program is a part of these 20 seconds", async (t)
   const { record, wasStarted } = testFolder(t);
   const adapter = standInAdapter({ record });
   const { command } = adapter.program;
-  const now = Date.now();
+  const now = performance.now();
   let later = 0;
-  t.mock.method(Date, "now", () => now + later);
+  t.mock.method(performance, "now", () => now + later);
   let reads = 0;
   Object.defineProperty(adapter.program, "command", {
     get() {
@@ -59,8 +59,8 @@ test("a start of the agent that takes too long does not send the question", asyn
   const { prepare } = adapter.program;
   const { spawn } = childProcess;
   let later = 0;
-  const now = Date.now.bind(Date);
-  t.mock.method(Date, "now", () => now() + later);
+  const now = performance.now.bind(performance);
+  t.mock.method(performance, "now", () => now() + later);
   adapter.program.prepare = (call) => {
     t.mock.method(childProcess, "spawn", (...args) => {
       const child = spawn(...args);
@@ -84,7 +84,7 @@ test("a start of the agent that takes too long does not send the question", asyn
 
 test("a start that fails with an event is a failure, or the end of the call", async (t) => {
   const { record } = testFolder(t);
-  const now = Date.now.bind(Date);
+  const now = performance.now.bind(performance);
   const cases = [
     ["ENOENT", "not-installed"],
     ["EACCES", "not-installed"],
@@ -95,7 +95,7 @@ test("a start that fails with an event is a failure, or the end of the call", as
   for (const [reason, code, before] of cases) {
     const control = new AbortController();
     let later = 0;
-    t.mock.method(Date, "now", () => now() + later);
+    t.mock.method(performance, "now", () => now() + later);
     t.mock.method(childProcess, "spawn", () => {
       // Node.js gives this program no input and no output.
       const child = new EventEmitter();
@@ -117,12 +117,12 @@ test("a start that fails with an event is a failure, or the end of the call", as
 
 test("a cancellation or the end of the time while the version is read is not lost", async (t) => {
   const { record, wasStarted } = testFolder(t);
-  const now = Date.now.bind(Date);
+  const now = performance.now.bind(performance);
   for (const output of ["stand-in 1.0.0", null, "late"]) {
     for (const code of ["cancelled", "timed-out"]) {
       const control = new AbortController();
       let later = 0;
-      t.mock.method(Date, "now", () => now() + later);
+      t.mock.method(performance, "now", () => now() + later);
       const adapter = standInAdapter({ record });
       const end = () => {
         if (code === "cancelled") control.abort();

@@ -128,10 +128,10 @@ class Family {
     let timer;
     let isOver = false;
     const next = async () => {
-      const begin = Date.now();
+      const begin = performance.now();
       await this.look();
       // On a busy computer a look can take longer than the time between two.
-      const rest = Math.max(0, LOOK_EVERY_MS - (Date.now() - begin));
+      const rest = Math.max(0, LOOK_EVERY_MS - (performance.now() - begin));
       if (!isOver) timer = setTimeout(next, rest);
     };
     next();
@@ -174,7 +174,7 @@ class Family {
 
 /** Ends the whole family. Returns the process numbers that are still there. */
 async function endFamily(family) {
-  const begin = Date.now();
+  const begin = performance.now();
   // It can know a child that has lost its parent since then.
   await family.looking;
   const asked = new Set();
@@ -184,12 +184,12 @@ async function endFamily(family) {
   };
   let left = [];
   let isHidden = false;
-  while (Date.now() - begin < GIVE_UP_AFTER_MS) {
+  while (performance.now() - begin < GIVE_UP_AFTER_MS) {
     const { members, unsure, hidden } = await family.look();
     isHidden = hidden;
     left = [...new Set([...(hidden ? [family.root] : []), ...members, ...unsure])];
     if (left.length === 0) return [];
-    if (Date.now() - begin >= FORCE_AFTER_MS) {
+    if (performance.now() - begin >= FORCE_AFTER_MS) {
       for (const pid of members) send(pid, "SIGKILL");
       if (family.hasGroup()) send(-family.root, "SIGKILL");
     } else {
@@ -240,9 +240,9 @@ function collectEnd(stream, limit) {
  * What a child of it writes later is read, so that it does not wait, but not kept.
  */
 async function completeOutput(streams, closed) {
-  const end = Date.now() + DRAIN_LIMIT_MS;
+  const end = performance.now() + DRAIN_LIMIT_MS;
   let quiet = false;
-  while (!quiet && Date.now() < end) {
+  while (!quiet && performance.now() < end) {
     quiet = true;
     const arrived = () => (quiet = false);
     for (const stream of streams) stream.on("data", arrived);
@@ -284,7 +284,7 @@ export async function runProgram({
   onStart,
 }) {
   if (signal?.aborted) return { started: false, code: "cancelled", remaining: [] };
-  if (Date.now() >= deadline) return { started: false, code: "timed-out", remaining: [] };
+  if (performance.now() >= deadline) return { started: false, code: "timed-out", remaining: [] };
   const { child, ended, closed, error } = await start(command, args, {
     cwd,
     // Node.js adds this variable by itself when it is not named here.
@@ -294,7 +294,7 @@ export async function runProgram({
   });
   if (error) {
     if (signal?.aborted) return { started: false, code: "cancelled", remaining: [] };
-    if (Date.now() >= deadline) return { started: false, code: "timed-out", remaining: [] };
+    if (performance.now() >= deadline) return { started: false, code: "timed-out", remaining: [] };
     if (["ENOENT", "EACCES"].includes(error.code)) {
       return { started: false, code: "not-installed", remaining: [] };
     }
@@ -316,13 +316,13 @@ export async function runProgram({
 
   const family = new Family(child.pid);
   const stopWatching = family.watch();
-  const timer = setTimeout(() => stop("timed-out"), Math.max(0, deadline - Date.now()));
+  const timer = setTimeout(() => stop("timed-out"), Math.max(0, deadline - performance.now()));
   const cancel = () => stop("cancelled");
   signal?.addEventListener("abort", cancel, { once: true });
   let callerError = null;
   // Starting the program can also take long. The question is not sent after the end.
   if (signal?.aborted) cancel();
-  else if (Date.now() >= deadline) stop("timed-out");
+  else if (performance.now() >= deadline) stop("timed-out");
   else {
     child.stdin.end(input);
     try {
@@ -337,7 +337,7 @@ export async function runProgram({
   // The agent is done when its own program has ended. Its children do not count.
   const stopReason = await Promise.race([
     // A busy computer can delay the timer, but not the end of the time.
-    ended.then(() => (Date.now() >= deadline ? "timed-out" : null)),
+    ended.then(() => (performance.now() >= deadline ? "timed-out" : null)),
     stopped,
   ]);
   clearTimeout(timer);

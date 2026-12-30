@@ -455,9 +455,14 @@ test("the check of a large answer has a limit of time, and a right one passes", 
   const adapter = standInAdapter({ record }, { read: () => ({ text }) });
   const right = await ask({ adapter, question: "Q", schema: list });
   assert.equal(right.ok, true);
-  let now = 0;
-  t.mock.method(performance, "now", () => (now += 600));
-  const { failure } = await ask({ adapter, question: "Q", schema: list });
+  // The clock runs fast from the moment in which the answer is there.
+  const read = () => {
+    let now = performance.now();
+    t.mock.method(performance, "now", () => (now += 100));
+    return { text };
+  };
+  const late = standInAdapter({ record }, { read });
+  const { failure } = await ask({ adapter: late, question: "Q", schema: list });
   assert.equal(failure.code, "schema-mismatch");
   assert.match(failure.message, /too much work/);
 });
@@ -514,22 +519,37 @@ test("only a clear yes makes a version safe", async (t) => {
   const refuse = () => {
     throw new Error("not this one");
   };
-  for (const isSafeVersion of [async () => false, refuse, () => "maybe"]) {
+  const refuseLater = async () => refuse();
+  for (const isSafeVersion of [async () => false, refuse, refuseLater, () => "maybe"]) {
     const adapter = standInAdapter({ record });
     adapter.program.isSafeVersion = isSafeVersion;
     const { failure } = await ask({ adapter, question: "Q" });
     assert.equal(failure.code, "version-not-supported");
   }
   assert.equal(wasStarted(), false);
+  for (const isAlias of [async () => false, refuse, refuseLater]) {
+    const adapter = { ...standInAdapter({ record, output: "a", model: "other" }), isAlias };
+    const { failure } = await ask({ adapter, question: "Q", model: "wanted" });
+    assert.equal(failure.code, "model-not-available");
+  }
 });
 
 test("an answer with very many digits is checked quickly", async (t) => {
   const { record } = testFolder(t);
   const text = JSON.stringify({ good: `${"9".repeat(299)}x`.repeat(27_000) });
   const texts = { ...schema, properties: { good: { type: "string" } } };
-  const adapter = standInAdapter({ record }, { read: () => ({ text }) });
-  const answer = await ask({ adapter, question: "Q", schema: texts });
+  let begin;
+  const read = () => {
+    begin = performance.now();
+    return { text };
+  };
+  const answer = await ask({
+    adapter: standInAdapter({ record }, { read }),
+    question: "Q",
+    schema: texts,
+  });
   assert.equal(answer.ok, true);
+  assert.ok(performance.now() - begin < 1_000);
 });
 
 test("an answer that JSON cannot print is refused", async (t) => {
@@ -671,9 +691,9 @@ test("a preparation that hangs ends with the call", async (t) => {
 test("a request over HTTP does not start after the time is over", async (t) => {
   const { supports } = standInAdapter({});
   const request = () => assert.fail("the question was sent");
-  const now = Date.now();
+  const now = performance.now();
   let calls = 0;
-  t.mock.method(Date, "now", () => (calls++ === 0 ? now : now + 5_000));
+  t.mock.method(performance, "now", () => (calls++ === 0 ? now : now + 5_000));
   const adapter = { name: "a", supports, request };
   const { failure } = await ask({ adapter, question: "Q", timeoutMs: 1_000 });
   assert.equal(failure.code, "timed-out");
