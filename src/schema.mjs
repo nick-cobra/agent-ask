@@ -70,7 +70,7 @@ export function readSchema(schema) {
   let isFinite = true;
   const look = (_, value) => {
     // JSON also writes a Number object as a number.
-    const plain = isNumberObject(value) ? Number(value) : value;
+    const plain = isNumberObject(value) ? +value : value;
     if (typeof plain === "number") isFinite &&= Number.isFinite(plain);
     return plain;
   };
@@ -298,7 +298,8 @@ export function checkValue(schema, value, show = (name) => name) {
     while (has(found, "$ref") && !spend(1)) found = schema.$defs[REFERENCE.exec(found.$ref)[1]];
     return found;
   };
-  // Work can only multiply at an "anyOf", so its results are remembered.
+  // Work multiplies where several ways lead to the same schema: at a definition, and at
+  // an "anyOf" that contains one. So these results are remembered.
   const results = new Map();
   const recall = (node, item) => results.get(node)?.get(item);
   const remember = (node, item, problem) => {
@@ -307,30 +308,28 @@ export function checkValue(schema, value, show = (name) => name) {
   };
   /** Looks for a way through every "anyOf", on which each schema fits. */
   const visit = (given, item) => {
-    const top = resolve(given);
-    if (!has(top, "anyOf")) return check(top, item);
-    const left = [{ node: top }];
+    if (!has(given, "$ref") && !has(given, "anyOf")) return check(given, item);
+    const left = [{ node: given }];
     while (left.length > 0) {
       const step = left.pop();
       const node = resolve(step.node);
       let problem = recall(node, item);
       if (problem === undefined) {
         problem = check(node, item);
-        if (has(node, "anyOf")) {
-          // This is right only until a way is found.
-          remember(node, item, problem ?? wrong('matches no schema in "anyOf"'));
-          if (!problem) {
-            const from = { node, from: step.from };
-            for (const option of [...node.anyOf].reverse()) left.push({ node: option, from });
-            continue;
-          }
+        const isOpen = !problem && has(node, "anyOf");
+        // This is right only until a way is found.
+        if (isOpen) problem = wrong('matches no schema in "anyOf"');
+        if (node !== step.node || has(node, "anyOf")) remember(node, item, problem);
+        if (isOpen) {
+          const from = { node, from: step.from };
+          for (const option of [...node.anyOf].reverse()) left.push({ node: option, from });
         }
       }
       if (problem) continue;
       for (let { from } = step; from; from = from.from) remember(from.node, item, null);
       break;
     }
-    return recall(top, item);
+    return recall(resolve(given), item);
   };
   /** Everything but the "anyOf" of the schema itself. */
   const check = (node, item) => {

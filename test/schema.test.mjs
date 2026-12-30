@@ -464,6 +464,24 @@ test("a chain that very many places share is followed once for each value", () =
   }
 });
 
+test("a definition that many ways lead to is compared once with each value", () => {
+  const short = { type: "string", maxLength: 1 };
+  const uses = (create) => ({
+    anyOf: [...Array.from({ length: 5_000 }, (_, index) => create(index)), {}],
+  });
+  const ref = { $ref: "#/$defs/short" };
+  const list = (index) => ({ type: "array", items: ref, maxItems: index + 1 });
+  const text = "a".repeat(1_000_000);
+  for (const [node, a] of [
+    [uses(() => ({ ...ref })), text],
+    [uses(list), [text]],
+  ]) {
+    const begin = performance.now();
+    assert.equal(checkValue({ ...object({ a: node }), $defs: { short } }, { a }), null);
+    assert.ok(performance.now() - begin < 500);
+  }
+});
+
 test("every schema on the way through anyOf must fit", () => {
   const inner = { type: "integer", anyOf: [{ minimum: 5 }, { maximum: 1 }] };
   const schema = object({ a: { anyOf: [{ type: "null" }, { ...inner }, { const: 3 }] } });
@@ -531,6 +549,8 @@ test("only the JSON of a schema counts, up to 1 MB", async () => {
   let reads = 0;
   changing.valueOf = () => (reads++ === 0 ? 1 : Infinity);
   assert.equal(readSchema(object({ a: { const: changing } })).schema.properties.a.const, 1);
+  changing.valueOf = () => 2n;
+  assert.match(readSchema(object({ a: { const: changing } })).problem, /not a JSON object/);
 });
 
 test("a cancelled call does not check its schema", async () => {
