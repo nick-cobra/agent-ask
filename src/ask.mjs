@@ -344,12 +344,14 @@ export async function ask(input) {
   };
   // After a failure, private text of the agent is only in the unchecked text.
   const reported = () => {
-    const isPrivate = (value) =>
-      value !== null && value !== "not reported" && hasPrivateText(JSON.stringify(value), secrets);
+    const isPrivate = (value) => value !== null && hasPrivateText(JSON.stringify(value), secrets);
     const { answeredModel, agentVersion, usage, conversation } = result;
     const isOwn = conversation === options.conversation;
     return {
-      answeredModel: isPrivate(answeredModel) ? "not reported" : answeredModel,
+      answeredModel:
+        answeredModel === "not reported" || isPrivate(answeredModel)
+          ? "not reported"
+          : answeredModel,
       agentVersion: isPrivate(agentVersion) ? null : agentVersion,
       usage: isPrivate(usage) ? null : usage,
       conversation: !isOwn && isPrivate(conversation) ? null : conversation,
@@ -531,6 +533,15 @@ async function askProgram({ program }, call, { environment, deadline, signal, on
   };
 }
 
+/** What was thrown can be anything, also something that has no text. */
+function textOf(error) {
+  try {
+    return String(error?.message ?? error);
+  } catch {
+    return "";
+  }
+}
+
 async function askRemote(adapter, call, { deadline, signal, onStart }) {
   // Both can have happened before anything listened.
   if (signal?.aborted) return { agentState: "never-started", code: "cancelled" };
@@ -549,7 +560,7 @@ async function askRemote(adapter, call, { deadline, signal, onStart }) {
   signal?.addEventListener("abort", cancel, { once: true });
   try {
     const answer = (async () => adapter.request(call, control.signal))().catch((error) => ({
-      error: { text: String(error?.message ?? error) },
+      error: { text: textOf(error) },
     }));
     try {
       onStart?.();

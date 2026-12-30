@@ -76,18 +76,25 @@ test("without the process table, a process that refuses signals is reported", as
 const row = (pid, parent, group, { state = "S", hour = 10 } = {}) =>
   `${pid} ${parent} ${group} ${state} Thu Dec 31 ${hour}:00:00 2026\n`;
 
-/** Runs a short agent with an invented process table. `later` describes it after its end. */
-async function runWithTable(t, { during, later, exists = () => false, waitMs = 1_000, delay = 0 }) {
+/**
+ * Runs a short agent with an invented process table. `later` describes it after its
+ * end, and `ownHour` is then the hour in which this test process started.
+ */
+async function runWithTable(
+  t,
+  { during, later, exists = () => false, waitMs = 1_000, delay = 0, ownHour = 10 },
+) {
+  const own = (hour) => row(process.pid, 1, process.pid, { hour });
   const { folder, record } = testFolder(t);
   const startFile = join(folder, "start");
   const { kill } = process;
   let looks = 0;
   withoutTable(t, (file, args, options, done) => {
     const pid = existsSync(startFile) && Number(readFileSync(startFile, "utf8"));
-    if (!pid) return done(null, "");
-    if (isAlive(pid) && delay) return setTimeout(() => done(null, during(pid)), delay);
-    const table = isAlive(pid) ? during(pid) : later(pid, looks++);
-    done(table === null ? new Error("no ps") : null, table);
+    if (!pid) return done(null, own(10));
+    if (isAlive(pid)) return setTimeout(() => done(null, own(10) + during(pid)), delay);
+    const table = later(pid, looks++);
+    done(table === null ? new Error("no ps") : null, own(ownHour) + table);
   });
   const signals = [];
   const onStart = () =>
@@ -112,6 +119,16 @@ test("another program that gets the number of the agent is not touched", async (
     exists: () => true,
   });
   assert.deepEqual([signals, remaining], [[], []]);
+});
+
+test("a correction of the clock does not hide a member", async (t) => {
+  const { signals, remaining } = await runWithTable(t, {
+    during: (pid) => row(pid, 1, pid) + row(999_999, pid, 999_999),
+    // Linux shows other start times for all processes after the correction.
+    later: (pid, looks) => (looks === 0 ? row(999_999, 1, 999_999, { hour: 11 }) : ""),
+    ownHour: 11,
+  });
+  assert.deepEqual([signals, remaining], [[[999_999, "SIGTERM"]], []]);
 });
 
 test("without the table, a number that was a member is not signalled", async (t) => {

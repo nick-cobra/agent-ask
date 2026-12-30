@@ -61,6 +61,8 @@ test("the example over HTTP works and starts no program", async (t) => {
       received.push(question);
       if (model === "slow") return;
       if (model === "limited") response.writeHead(429).end();
+      else if (model === "long")
+        response.end(`{"answer":"a","log":"${"x".repeat(65 * 1024 * 1024)}"}`);
       else response.end(JSON.stringify({ answer: "From the server", model: "m-1" }));
     });
   });
@@ -75,6 +77,9 @@ test("the example over HTTP works and starts no program", async (t) => {
   assert.deepEqual(received, ["# Question\n\nHello?\n"]);
   const limited = await ask({ adapter, question: "Q", model: "limited" });
   assert.equal(limited.failure.code, "limit-reached");
+  const long = await ask({ adapter, question: "Q", model: "long" });
+  assert.equal(long.failure?.code, "other");
+  assert.match(long.failure.agentError, /longer than 64 MB/);
   const slow = await ask({ adapter, question: "Q", model: "slow", timeoutMs: 200 });
   assert.equal(slow.failure.code, "timed-out");
   assert.equal(slow.failure.agentState, "stopped");

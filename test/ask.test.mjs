@@ -575,6 +575,19 @@ test("a version is not read from a cut output, and does not show a passed value"
   assert.equal(JSON.stringify(result).includes("secret-value-123"), false);
 });
 
+test("a private text that looks like a missing value is removed after a failure", async (t) => {
+  const { record } = testFolder(t);
+  const read = () => ({
+    usage: "not reported",
+    conversation: "not reported",
+    error: { text: "no" },
+  });
+  const adapter = standInAdapter({ record }, { read });
+  const result = await ask({ adapter, question: "not reported" });
+  assert.equal(result.ok, false);
+  assert.deepEqual([result.usage, result.conversation], [null, null]);
+});
+
 test("a usage that JSON cannot print is left out", async (t) => {
   const { record } = testFolder(t);
   let usage = {};
@@ -686,6 +699,16 @@ test("a preparation that hangs ends with the call", async (t) => {
   const cancelled = await ask({ adapter, question: "Q", signal: AbortSignal.timeout(1_000) });
   assert.equal(cancelled.failure.code, "cancelled");
   assert.equal(wasStarted(), false);
+});
+
+test("an error that has no text is still a failure of the request", async () => {
+  const { supports } = standInAdapter({});
+  const thrown = [JSON.parse('{"message":{"toString":1}}'), Object.create(null), undefined];
+  for (const error of thrown) {
+    const adapter = { name: "a", supports, request: () => Promise.reject(error) };
+    const { failure } = await ask({ adapter, question: "Q" });
+    assert.deepEqual([failure.code, failure.agentState], ["other", "ended"]);
+  }
 });
 
 test("a request over HTTP does not start after the time is over", async (t) => {

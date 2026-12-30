@@ -53,7 +53,7 @@ function processTable() {
       "/bin/ps",
       ["-axo", "pid=,ppid=,pgid=,stat=,lstart="],
       {
-        env: { LC_ALL: "C" },
+        env: { LC_ALL: "C", TZ: "UTC" },
         maxBuffer: 16 * 1024 * 1024,
         timeout: LOOK_TIMEOUT_MS,
         killSignal: "SIGKILL",
@@ -65,9 +65,14 @@ function processTable() {
           const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.+?)\s*$/.exec(line);
           if (!match) return [];
           const [pid, parent, group] = match.slice(1, 4).map(Number);
-          return [{ pid, parent, group, hasEnded: match[4].startsWith("Z"), start: match[5] }];
+          const start = Date.parse(`${match[5]} UTC`);
+          return [{ pid, parent, group, hasEnded: match[4].startsWith("Z"), start }];
         });
-        resolve(rows);
+        // Linux calculates start times from its clock. A correction of the clock moves
+        // them all, but not their distance to the start of this process.
+        const own = rows.find(({ pid }) => pid === process.pid);
+        if (!own) return resolve(null);
+        resolve(rows.map((row) => ({ ...row, start: row.start - own.start })));
       },
     );
     // The start of `ps` can also fail at once.
