@@ -7,9 +7,11 @@
 // The library refuses a longer answer, so there is no reason to read more of it.
 const LONGEST_ANSWER_BYTES = 8 * 1024 * 1024;
 
-async function readText(response, signal) {
+/** After a timeout or a lost connection, `text` is what has come so far. */
+async function readText(response) {
   const parts = [];
   let size = 0;
+  let error;
   try {
     // Leaving the loop early also ends the response.
     for await (const part of response.body ?? []) {
@@ -17,11 +19,10 @@ async function readText(response, signal) {
       size += part.length;
       if (size > LONGEST_ANSWER_BYTES) break;
     }
-  } catch (error) {
-    // After a timeout or a cancellation, the caller gets what has come so far.
-    if (!signal.aborted) throw error;
+  } catch {
+    error = { text: "The connection ended before the answer was complete." };
   }
-  return Buffer.concat(parts).toString("utf8");
+  return { text: Buffer.concat(parts).toString("utf8"), error };
 }
 
 export function httpAgent({ url, fetch = globalThis.fetch }) {
@@ -43,7 +44,7 @@ export function httpAgent({ url, fetch = globalThis.fetch }) {
         signal,
       });
       if (response.ok) {
-        return { text: await readText(response, signal), model: response.headers.get("x-model") };
+        return { ...(await readText(response)), model: response.headers.get("x-model") };
       }
       await response.body?.cancel();
       const codes = { 401: "signed-out", 429: "limit-reached" };

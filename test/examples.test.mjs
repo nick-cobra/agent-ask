@@ -63,6 +63,10 @@ test("the example over HTTP works and starts no program", async (t) => {
       const { question, model } = JSON.parse(body);
       received.push(question);
       if (model === "slow") return response.write("Partial answer");
+      if (model === "broken") {
+        return response.write("Partial answer", () => setTimeout(() => response.destroy(), 100));
+      }
+      if (model === "cut") return response.end(Buffer.from([0x4f, 0x4b, 0xe2, 0x82]));
       // Neither of these two ends by itself.
       if (model === "limited") return response.writeHead(429).write("Too many");
       if (model === "long") return response.write("界".repeat(3 * 1024 * 1024));
@@ -82,7 +86,12 @@ test("the example over HTTP works and starts no program", async (t) => {
   assert.equal(limited.failure.code, "limit-reached");
   const long = await ask({ adapter, question: "Q", model: "long" });
   assert.equal(long.failure.code, "answer-too-large");
-  assert.match(long.failure.uncheckedText, /^界{2700000}/);
+  assert.equal(long.failure.uncheckedText, "界".repeat(Math.floor((8 * 1024 * 1024) / 3)));
+  assert.equal(long.failure.uncheckedTextCut, true);
+  assert.equal((await ask({ adapter, question: "Q", model: "cut" })).answer, "OK\ufffd");
+  const broken = await ask({ adapter, question: "Q", model: "broken" });
+  assert.deepEqual([broken.failure.code, broken.failure.agentState], ["other", "ended"]);
+  assert.equal(broken.failure.uncheckedText, "Partial answer");
   // The adapter has closed the responses that did not end.
   await until(() => open.size === 0);
   const slow = await ask({ adapter, question: "Q", model: "slow", timeoutMs: 200 });
@@ -92,6 +101,7 @@ test("the example over HTTP works and starts no program", async (t) => {
   const signal = AbortSignal.timeout(200);
   const cancelled = await ask({ adapter, question: "Q", model: "slow", signal });
   assert.equal(cancelled.failure.code, "cancelled");
+  assert.equal(cancelled.failure.uncheckedText, "Partial answer");
   const folder = await ask({ adapter, question: "Q", folders: ["."] });
   assert.equal(folder.failure.code, "option-not-supported");
   assert.equal(programs(), 0);
