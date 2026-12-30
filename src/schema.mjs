@@ -53,7 +53,7 @@ export function checkSchema(schema) {
   if (!isObject(definitions)) return "$defs must be an object";
 
   const visit = (node, place) => {
-    if (!isObject(node)) return `${place} must be an object`;
+    if (!isObject(node)) return `${place}: a schema must be an object`;
     for (const key of Object.keys(node)) {
       if (!KEYWORDS.has(key)) return `${place}: the keyword "${key}" is not supported`;
     }

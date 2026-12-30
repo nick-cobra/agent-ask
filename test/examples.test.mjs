@@ -62,10 +62,10 @@ test("the example over HTTP works and starts no program", async (t) => {
     request.on("end", () => {
       const { question, model } = JSON.parse(body);
       received.push(question);
-      if (model === "slow") return;
+      if (model === "slow") return response.write("Partial answer");
       // Neither of these two ends by itself.
       if (model === "limited") return response.writeHead(429).write("Too many");
-      if (model === "long") return response.write("x".repeat(9 * 1024 * 1024));
+      if (model === "long") return response.write("界".repeat(3 * 1024 * 1024));
       response.setHeader("x-model", "m-1").end("From the server");
     });
   });
@@ -82,12 +82,13 @@ test("the example over HTTP works and starts no program", async (t) => {
   assert.equal(limited.failure.code, "limit-reached");
   const long = await ask({ adapter, question: "Q", model: "long" });
   assert.equal(long.failure.code, "answer-too-large");
-  assert.equal(long.failure.uncheckedText.length, 8 * 1024 * 1024);
+  assert.match(long.failure.uncheckedText, /^界{2700000}/);
   // The adapter has closed the responses that did not end.
   await until(() => open.size === 0);
   const slow = await ask({ adapter, question: "Q", model: "slow", timeoutMs: 200 });
   assert.equal(slow.failure.code, "timed-out");
   assert.equal(slow.failure.agentState, "stopped");
+  assert.equal(slow.failure.uncheckedText, "Partial answer");
   const signal = AbortSignal.timeout(200);
   const cancelled = await ask({ adapter, question: "Q", model: "slow", signal });
   assert.equal(cancelled.failure.code, "cancelled");
