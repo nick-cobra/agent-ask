@@ -43,6 +43,14 @@ test("a process of the search for the version is reported in every result", asyn
   // A look at a process still works.
   const { kill } = process;
   t.mock.method(process, "kill", (pid, name) => name || kill.call(process, pid, 0));
+  // Each look has a limit that Node.js accepts, also the shorter ones in the last seconds.
+  const { execFile } = childProcess;
+  const limits = [];
+  t.mock.method(childProcess, "execFile", (...args) => {
+    limits.push(args[2].timeout);
+    return execFile(...args);
+  });
+  syncBuiltinESMExports();
   const refusal = { error: { text: "no" } };
   const cases = {
     answer: [{}, null],
@@ -60,6 +68,9 @@ test("a process of the search for the version is reported in every result", asyn
   };
   const results = await Promise.all(Object.values(cases).map(check));
   t.mock.restoreAll();
+  syncBuiltinESMExports();
+  assert.ok(limits.some((limit) => limit < 1_000));
+  assert.ok(limits.every((limit) => Number.isInteger(limit) && limit >= 250));
   for (const { child } of results) process.kill(child, "SIGKILL");
   for (const { code, failure, remainingProcesses, child } of results) {
     assert.equal(failure?.code ?? null, code);
@@ -161,8 +172,12 @@ test("a deletion that never ends does not hold the call", async (t) => {
   });
   syncBuiltinESMExports();
   const adapter = standInAdapter({ record, output: "a" });
-  const { ok, remainingFolder } = await ask({ adapter, question: "Q" });
+  let fail;
+  const onStart = () => new Promise((_, reject) => (fail = () => reject(new Error("too late"))));
+  const { ok, remainingFolder } = await ask({ adapter, question: "Q", onStart });
   assert.ok(Date.now() - begin < 3_000);
+  // An error of the caller after the return changes nothing, also when the folder remains.
+  fail();
   t.mock.restoreAll();
   syncBuiltinESMExports();
   await rm(remainingFolder, { recursive: true });

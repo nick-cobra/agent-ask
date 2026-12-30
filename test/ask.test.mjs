@@ -675,12 +675,13 @@ test("a forgotten await in an adapter does not end the program", async (t) => {
   ];
   for (const request of outcomes)
     await ask({ adapter: { name: "a", supports, request }, question: "Q" });
-  const prepare = () => ({ args: late(), input: late(), cwd: late() });
-  const { failure } = await ask({
-    adapter: standInAdapter({ record }, { prepare }),
-    question: "Q",
-  });
-  assert.equal(failure.code, "other");
+  // The agent does not start without what the adapter wanted to set.
+  for (const name of ["args", "env", "input", "cwd", "conversation"]) {
+    const prepare = () => ({ args: [], [name]: late() });
+    const adapter = standInAdapter({ record }, { prepare });
+    const { failure } = await ask({ adapter, question: "Q" });
+    assert.deepEqual([failure.code, failure.agentState], ["other", "never-started"]);
+  }
   // A failure that nobody handles would fail this test.
   await new Promise((resolve) => setTimeout(resolve, 50));
 });

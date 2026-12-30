@@ -8,10 +8,11 @@ import { StringDecoder } from "node:string_decoder";
 const LOOK_EVERY_MS = 400;
 const LOOK_TIMEOUT_MS = 1_000;
 const FORCE_AFTER_MS = 5_000;
-// With one last look, the end of the output and the deletion of the folder, a
-// call still returns within 10 seconds.
 const GIVE_UP_AFTER_MS = 5_500;
-const MORE_ROUNDS_MS = 1_000;
+// For what was not forced yet. With two short looks more, the end of the output, the reading
+// of it and the deletion of the folder, a call still returns within 10 seconds.
+const END_AFTER_MS = 6_500;
+const SHORT_LOOK_MS = 250;
 const POLL_MS = 50;
 const DRAIN_QUIET_MS = 50;
 const DRAIN_LIMIT_MS = 500;
@@ -52,17 +53,17 @@ export async function fileIdentity(path) {
 }
 
 /** Every process of this computer: number, parent, group and start time. Null after a failure. */
-function processTable() {
+function processTable(limitMs) {
   return new Promise((resolve) => {
     // On a busy computer `ps` can also need long to end, so its end is not awaited.
-    const timer = setTimeout(() => resolve(null), LOOK_TIMEOUT_MS);
+    const timer = setTimeout(() => resolve(null), limitMs);
     execFile(
       "/bin/ps",
       ["-axo", "pid=,ppid=,pgid=,stat=,lstart="],
       {
         env: { LC_ALL: "C", TZ: "UTC" },
         maxBuffer: 16 * 1024 * 1024,
-        timeout: LOOK_TIMEOUT_MS,
+        timeout: limitMs,
         killSignal: "SIGKILL",
       },
       (error, stdout) => {
@@ -96,8 +97,11 @@ function send(pid, name) {
   }
 }
 
+/** Also true for the number of a group that still has a member. */
+export const isLeft = (pid) => exists(pid) || exists(-pid);
+
 /** The system can refuse a signal to a process that is alive. */
-export function exists(pid) {
+function exists(pid) {
   try {
     process.kill(pid, 0);
     return true;
@@ -132,8 +136,11 @@ class Family {
    * table, `unsure` are earlier members whose number is still in use. `hidden` says
    * that the group has a member which the table does not show.
    */
-  look() {
-    this.looking = this.#look().finally(() => (this.looking = null));
+  look(limitMs = LOOK_TIMEOUT_MS) {
+    // Node.js accepts only a whole number.
+    this.looking = this.#look(Math.ceil(Math.min(limitMs, LOOK_TIMEOUT_MS))).finally(
+      () => (this.looking = null),
+    );
     return this.looking;
   }
 
@@ -155,8 +162,8 @@ class Family {
     };
   }
 
-  async #look() {
-    const table = await processTable();
+  async #look(limitMs) {
+    const table = await processTable(limitMs);
     if (table) this.#living = this.#findIn(table);
     const isShown = table?.some((row) => row.group === this.root);
     return {
@@ -188,9 +195,9 @@ class Family {
 
 /**
  * Ends the whole family. Returns the process numbers that are still there. Each process is
- * first asked and later forced. The caller can hold this process at any moment, and a look
- * can fail. So the time to give up counts only when each process was forced. Otherwise
- * there are more rounds for some time.
+ * first asked and later forced. Looks can fail, and the caller can hold this process at any
+ * moment. So there are a few more rounds after the time, but the call must also end: a
+ * process that is found too late can remain, and is then in the result.
  */
 async function endFamily(family) {
   const begin = performance.now();
@@ -198,27 +205,23 @@ async function endFamily(family) {
   await family.looking;
   const asked = new Set();
   const forced = new Set();
-  let lateSince = null;
-  let lastRounds = 2;
   for (let lateRounds = 0; ; await wait(POLL_MS)) {
-    const { members, unsure, hidden } = await family.look();
+    // A slow look must not delay the next step.
+    const before = performance.now() - begin;
+    const rest = (before < FORCE_AFTER_MS ? FORCE_AFTER_MS : END_AFTER_MS) - before;
+    const { members, unsure, hidden } = await family.look(Math.max(SHORT_LOOK_MS, rest));
     // A number below zero means the group.
     const targets = hidden ? [...members, -family.root] : members;
     const left = [...targets, ...unsure];
     if (left.length === 0) return [];
-    const now = performance.now();
-    // A process that a look found at last still gets both signals.
-    const canForce = targets.some((pid) => !forced.has(pid));
+    const time = performance.now() - begin;
     const isOver = left.every((pid) => forced.has(pid))
-      ? now - begin >= GIVE_UP_AFTER_MS
-      : lateRounds >= 2 && now - lateSince >= MORE_ROUNDS_MS && (!canForce || lastRounds-- === 0);
+      ? time >= GIVE_UP_AFTER_MS
+      : lateRounds >= 3 && time >= END_AFTER_MS;
     // The table can still show a process that has ended since then, also the agent.
     if (isOver) return [...new Set(left.filter(exists).map(Math.abs))];
-    const isLate = now - begin >= FORCE_AFTER_MS;
-    if (isLate) {
-      lateSince ??= now;
-      lateRounds++;
-    }
+    const isLate = time >= FORCE_AFTER_MS;
+    if (isLate) lateRounds++;
     for (const pid of targets) {
       if (!asked.has(pid)) {
         send(pid, "SIGTERM");

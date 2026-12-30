@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkAdapter, WrongUse } from "./adapter.mjs";
 import { readTextFile } from "./file.mjs";
-import { exists, fileIdentity, findProgram, runProgram } from "./process.mjs";
+import { fileIdentity, findProgram, isLeft, runProgram } from "./process.mjs";
 import { failure, failureCodes, lastErrorLine, privacyCheck } from "./result.mjs";
 import { checkSchema, checkValue, readSchema } from "./schema.mjs";
 
@@ -572,7 +572,7 @@ async function askProgram({ program }, call, { environment, deadline, signal, on
     onStart,
   });
   // A process of the search for the version can have ended in the meantime.
-  const remaining = [...found.remaining.filter(exists), ...run.remaining];
+  const remaining = [...found.remaining.filter(isLeft), ...run.remaining];
   if (!run.started) return neverStarted(run.code, { version, detail: run.detail, remaining });
   const outcome = await readOutcome(program, run, call);
   return {
@@ -588,7 +588,11 @@ async function askProgram({ program }, call, { environment, deadline, signal, on
 /** Reads how to start the agent. A wrong input would be noticed only after the start. */
 function readStart(prepared) {
   const { args, cwd, input, conversation, error } = prepared ?? {};
-  ignoreFailures(args, cwd, input);
+  const values = Object.values(prepared ?? {});
+  ignoreFailures(...values);
+  if (values.some((value) => typeof value?.then === "function")) {
+    throw new Error("The adapter gave a promise inside of the start");
+  }
   if (error) return { error: checkOutcome({ error }).error };
   // Without the right arguments, the agent could start without its limits.
   if (!Array.isArray(args) || args.some((item) => typeof item !== "string")) {

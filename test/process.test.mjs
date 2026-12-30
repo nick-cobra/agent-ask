@@ -209,6 +209,22 @@ test("a later error of an async onStart also ends the call", async (t) => {
   assert.equal(wasStopped, true);
 });
 
+test("a call does not wait for the promise of onStart, and ignores a later error", async (t) => {
+  const { record } = testFolder(t);
+  const adapter = standInAdapter({ record, output: "a" });
+  let fail;
+  for (const onStart of [
+    () => new Promise(() => {}),
+    () => new Promise((_, reject) => (fail = () => reject(new Error("too late")))),
+  ]) {
+    const { ok, answer } = await ask({ adapter, question: "Q", onStart });
+    assert.deepEqual([ok, answer], [true, "a"]);
+  }
+  // A failure that nobody handles would fail this test.
+  fail();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+});
+
 test("an error of the caller in onStart ends the agent before the caller gets it", async (t) => {
   const { folder, record } = testFolder(t);
   const startFile = join(folder, "start");

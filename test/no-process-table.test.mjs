@@ -71,6 +71,30 @@ test("a process table that never comes does not delay the end", async (t) => {
   assert.equal(isAlive(starts()[0].pid), false);
 });
 
+test("a group of the search for the version that cannot be ended is reported", async (t) => {
+  withoutTable(t);
+  const { ask } = await import("../src/index.mjs");
+  const { folder, record } = testFolder(t);
+  const childFile = join(folder, "child");
+  // The program ends, and its child stays in the group.
+  const version = `
+    const child = require("node:child_process").spawn("/bin/sleep", ["60"], { stdio: "ignore" });
+    require("node:fs").writeFileSync(${JSON.stringify(childFile)}, String(child.pid));
+    child.unref();
+    console.log("stand-in 1.0.0");`;
+  const { kill } = process;
+  let group;
+  t.mock.method(process, "kill", (pid, name) => {
+    if (name === "SIGTERM") group = -pid;
+    return name || kill.call(process, pid, 0);
+  });
+  const adapter = standInAdapter({ record, output: "a" }, { versionArguments: ["-e", version] });
+  const { remainingProcesses } = await ask({ adapter, question: "Q" });
+  t.mock.restoreAll();
+  process.kill(Number(readFileSync(childFile, "utf8")), "SIGKILL");
+  assert.deepEqual(remainingProcesses, [group]);
+});
+
 test("without the process table, a process that refuses signals is reported", async (t) => {
   withoutTable(t);
   const { ask } = await import("../src/index.mjs");
@@ -164,8 +188,8 @@ test("a process that the table shows only after five seconds is asked first", as
     later: (pid, looks) => {
       if (looks > 0) pause = 6_000;
       // Also after the five seconds, some looks fail.
-      if (looks < 4) return null;
-      return looks < 6 ? row(999_999, 1, 999_999) : "";
+      if (looks < 2) return null;
+      return looks < 4 ? row(999_999, 1, 999_999) : "";
     },
     exists: (pid) => pid === 999_999,
   });
@@ -173,7 +197,7 @@ test("a process that the table shows only after five seconds is asked first", as
   assert.deepEqual([signals, remaining], [expected, []]);
 });
 
-test("a process that is found at the last moment still gets both signals", async (t) => {
+test("a process that is found at the last moment is still asked to end", async (t) => {
   for (const isNewEachTime of [false, true]) {
     const now = performance.now.bind(performance);
     let pause = 0;
@@ -185,7 +209,7 @@ test("a process that is found at the last moment still gets both signals", async
         pause = [0, 6_000][looks] ?? 8_500;
         if (looks < 3) return null;
         if (isNewEachTime) return row((last = 999_000 + looks), 1, pid);
-        return looks < 5 ? row(999_999, 1, 999_999) : "";
+        return looks < 4 ? row(999_999, 1, 999_999) : "";
       },
       exists: (pid) => pid > 0,
     });
@@ -195,8 +219,7 @@ test("a process that is found at the last moment still gets both signals", async
       assert.deepEqual(remaining, [last]);
       assert.ok(signals.length < 10);
     } else {
-      const expected = ["SIGTERM", "SIGKILL"].map((name) => [999_999, name]);
-      assert.deepEqual([signals, remaining], [expected, []]);
+      assert.deepEqual([signals, remaining], [[[999_999, "SIGTERM"]], []]);
     }
   }
 });
