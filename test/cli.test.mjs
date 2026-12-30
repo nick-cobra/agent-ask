@@ -144,14 +144,33 @@ describe("a wrong use ends with 2", () => {
   };
   for (const [name, args] of Object.entries(cases)) {
     test(name, (t) => {
-      const { folder, record, starts } = testFolder(t);
+      const { folder, record, wasStarted } = testFolder(t);
       const { status, stdout, stderr } = run(args(adapterFile(folder, { record })));
       assert.equal(status, 2, stderr);
       assert.equal(stdout, "");
       assert.match(stderr, /^agent-ask: .+\n$/);
-      assert.deepEqual(starts(), []);
+      assert.equal(wasStarted(), false);
     });
   }
+});
+
+test("a schema that is not an ordinary file is refused and not waited for", (t) => {
+  const { folder, record } = testFolder(t);
+  const pipe = join(folder, "pipe");
+  spawnSync("mkfifo", [pipe]);
+  const { status } = run(["--adapter", adapterFile(folder, { record }), "--schema", pipe, "Q"]);
+  assert.equal(status, 2);
+});
+
+test("a private text that the limit of the error output cuts is not shown", async (t) => {
+  const { record } = testFolder(t);
+  process.env.AGENT_ASK_PRIVATE = "s".repeat(200);
+  t.after(() => delete process.env.AGENT_ASK_PRIVATE);
+  const errorOutput = process.env.AGENT_ASK_PRIVATE;
+  const scenario = { record, errorOutput, errorTail: 1024 * 1024 - 100, exitCode: 1 };
+  const adapter = standInAdapter(scenario);
+  const { failure } = await ask({ adapter, question: "Q", passEnv: ["AGENT_ASK_PRIVATE"] });
+  assert.equal(failure.agentError.includes("s".repeat(8)), false);
 });
 
 test("a line that is long only with its indentation is removed too", () => {
@@ -165,7 +184,7 @@ test("a line that is long only with its indentation is removed too", () => {
 });
 
 test("a signal also ends the command while it waits for the question", async (t) => {
-  const { folder, record, starts } = testFolder(t);
+  const { folder, record, wasStarted } = testFolder(t);
   const adapter = adapterFile(folder, { record });
   const loaded = join(folder, "loaded");
   appendFileSync(
@@ -181,7 +200,7 @@ test("a signal also ends the command while it waits for the question", async (t)
   child.kill("SIGTERM");
   assert.equal(await closed, 1);
   assert.equal(errorOutput, "agent-ask: cancelled: The call was cancelled.\n");
-  assert.deepEqual(starts(), []);
+  assert.equal(wasStarted(), false);
 });
 
 test("a folder that could not be deleted is named, also with --json", (t) => {
@@ -217,6 +236,7 @@ describe("an error line of the agent that repeats private text", () => {
       question: "The first long line\nthe second line",
       value: "secret-value-123",
     },
+    "a value in several lines": { question: "Is it good?", value: "first-secret\nlast-secret" },
     short: { question: "Why?", value: "abc" },
     "short, inside the question": { question: "The token is abc", value: "abc", empty: true },
   };
@@ -231,7 +251,7 @@ describe("an error line of the agent that repeats private text", () => {
         errorOutput: `first line\nfailed: ${JSON.stringify(question)} ${question.split("\n").at(-1)} with ${value}\n`,
         exitCode: 1,
       };
-      const parts = [...question.split("\n"), value];
+      const parts = [...question.split("\n"), ...value.split("\n")];
       const assertClean = (text) => {
         for (const part of parts) assert.equal(text.includes(part), false, text);
       };

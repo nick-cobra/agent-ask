@@ -47,7 +47,7 @@ describe("a failure is a result with its code", { concurrency: true }, () => {
     { scenario, program, options, state = "ended", abortAfterStart },
   ] of Object.entries(failures)) {
     test(code, async (t) => {
-      const { record, starts } = testFolder(t);
+      const { record, wasStarted } = testFolder(t);
       const control = new AbortController();
       const result = await ask({
         adapter: standInAdapter({ record, ...scenario }, program),
@@ -61,7 +61,7 @@ describe("a failure is a result with its code", { concurrency: true }, () => {
       assert.equal(result.failure.code, code);
       assert.equal(result.failure.agentState, state);
       assert.match(result.failure.message, /^[A-Z].+\.$/);
-      if (state === "never-started") assert.deepEqual(starts(), []);
+      if (state === "never-started") assert.equal(wasStarted(), false);
     });
   }
 });
@@ -96,16 +96,16 @@ test("an answer comes with everything that the agent reports", async (t) => {
 });
 
 test("an operating system that is not known to be safe is refused before the search", async (t) => {
-  const { record, starts } = testFolder(t);
+  const { record, wasStarted } = testFolder(t);
   const adapter = standInAdapter({ record }, { systems: ["other"] });
   const { failure, agentVersion } = await ask({ adapter, question: "Q" });
   assert.equal(failure.code, "version-not-supported");
   assert.equal(agentVersion, null);
-  assert.deepEqual(starts(), []);
+  assert.equal(wasStarted(), false);
 });
 
 test("each option that an adapter does not support is refused before the start", async (t) => {
-  const { folder, record, starts } = testFolder(t);
+  const { folder, record, wasStarted } = testFolder(t);
   const image = join(folder, "image.png");
   writeFileSync(image, "");
   const cases = {
@@ -121,7 +121,7 @@ test("each option that an adapter does not support is refused before the start",
     assert.equal(failure.code, "option-not-supported", ability);
     assert.ok(failure.message.includes(ability));
   }
-  assert.deepEqual(starts(), []);
+  assert.equal(wasStarted(), false);
 });
 
 test("the agent gets the instructions in their order and then the question", async (t) => {
@@ -148,7 +148,12 @@ test("the agent sees only the listed variables and the passed ones", async (t) =
   set.NODE_V8_COVERAGE = join(folder, "coverage");
   Object.assign(process.env, set);
   t.after(() => Object.keys(set).forEach((name) => delete process.env[name]));
-  await ask({ adapter: standInAdapter({ record }), question: "Q", passEnv: ["AGENT_ASK_PASSED"] });
+  const passEnv = ["AGENT_ASK_PASSED"];
+  const pending = ask({ adapter: standInAdapter({ record }), question: "Q", passEnv });
+  // The values of the moment of the call count.
+  process.env.AGENT_ASK_PASSED = "changed later";
+  await pending;
+  process.env.AGENT_ASK_PASSED = "passed";
   const listed = [
     "HOME",
     "PATH",
@@ -166,7 +171,7 @@ test("the agent sees only the listed variables and the passed ones", async (t) =
       .map((name) => [name, process.env[name]]),
   );
   const { environment } = starts()[0];
-  // macOS adds this one to every program.
+  // macOS itself adds this one inside of every program. The library does not pass it.
   delete environment.__CF_USER_TEXT_ENCODING;
   assert.deepEqual(environment, { ...expected, SET_BY_ADAPTER: "yes" });
 });
@@ -323,7 +328,7 @@ test("an ID that the adapter chose is known after a timeout", async (t) => {
 });
 
 test("an adapter can refuse before the start", async (t) => {
-  const { record, starts } = testFolder(t);
+  const { record, wasStarted } = testFolder(t);
   const error = { code: "signed-out", text: "Sign in with the program first" };
   const adapter = standInAdapter({ record }, { prepare: () => ({ error }) });
   const { failure } = await ask({ adapter, question: "Q" });
@@ -331,7 +336,7 @@ test("an adapter can refuse before the start", async (t) => {
   assert.equal(failure.agentState, "never-started");
   assert.equal(failure.message, "The agent is not signed in.");
   assert.equal(failure.agentError, error.text);
-  assert.deepEqual(starts(), []);
+  assert.equal(wasStarted(), false);
 });
 
 test("the text of an early refusal is cleaned too", async (t) => {
@@ -344,7 +349,7 @@ test("the text of an early refusal is cleaned too", async (t) => {
 });
 
 test("a preparation that ends too late does not start the agent", async (t) => {
-  const { record, starts } = testFolder(t);
+  const { record, wasStarted } = testFolder(t);
   const prepare = () => {
     const end = Date.now() + 1_500;
     while (Date.now() < end);
@@ -354,7 +359,7 @@ test("a preparation that ends too late does not start the agent", async (t) => {
   const { failure } = await ask({ adapter, question: "Q", timeoutMs: 1_400 });
   assert.equal(failure.code, "timed-out");
   assert.equal(failure.agentState, "never-started");
-  assert.deepEqual(starts(), []);
+  assert.equal(wasStarted(), false);
 });
 
 test("a cancellation during the search for the program is not a missing program", async () => {
@@ -413,6 +418,32 @@ test("over HTTP, onStart runs after the request began, and its error ends the re
   assert.deepEqual(steps, ["request", "onStart", "aborted"]);
 });
 
+test("over HTTP, a stopped adapter can still report its conversation", async () => {
+  const { supports } = standInAdapter({});
+  const request = (call, signal) =>
+    new Promise((resolve) => {
+      signal.addEventListener("abort", () => resolve({ text: "part", conversation: "c-1" }));
+    });
+  const adapter = { name: "a", supports, request };
+  const result = await ask({ adapter, question: "Q", keep: true, timeoutMs: 200 });
+  assert.equal(result.failure.code, "timed-out");
+  assert.equal(result.failure.uncheckedText, "part");
+  assert.equal(result.conversation, "c-1");
+});
+
+test("an incomplete character at the end of an answer does not disappear", async (t) => {
+  const { record } = testFolder(t);
+  const adapter = standInAdapter({ record, output: '{"good":true}', cutCharacter: true });
+  const { failure } = await ask({ adapter, question: "Q", schema });
+  assert.equal(failure.code, "schema-mismatch");
+});
+
+test("an empty model name counts as not reported", async (t) => {
+  const { record } = testFolder(t);
+  const adapter = standInAdapter({ record, output: "a", model: "" });
+  assert.equal((await ask({ adapter, question: "Q", model: "m-1" })).answeredModel, "not reported");
+});
+
 test("over HTTP, an answer after the time is over does not count", async () => {
   const { supports } = standInAdapter({});
   const request = () => {
@@ -460,14 +491,14 @@ test("a number that JSON cannot represent is refused", async (t) => {
 });
 
 test("a preparation that hangs ends with the call", async (t) => {
-  const { record, starts } = testFolder(t);
+  const { record, wasStarted } = testFolder(t);
   const adapter = standInAdapter({ record }, { prepare: () => new Promise(() => {}) });
   const late = await ask({ adapter, question: "Q", timeoutMs: 1_000 });
   assert.equal(late.failure.code, "timed-out");
   assert.equal(late.failure.agentState, "never-started");
   const cancelled = await ask({ adapter, question: "Q", signal: AbortSignal.timeout(1_000) });
   assert.equal(cancelled.failure.code, "cancelled");
-  assert.deepEqual(starts(), []);
+  assert.equal(wasStarted(), false);
 });
 
 test("a request over HTTP does not start after the time is over", async (t) => {
@@ -493,7 +524,7 @@ test("a version that the adapter cannot read is refused", async (t) => {
 });
 
 test("a wrong use throws a TypeError and starts nothing", async (t) => {
-  const { folder, record, starts } = testFolder(t);
+  const { folder, record, wasStarted } = testFolder(t);
   const adapter = standInAdapter({ record });
   const wrong = [
     undefined,
@@ -519,5 +550,5 @@ test("a wrong use throws a TypeError and starts nothing", async (t) => {
   // The administrator can read every file, so this case needs another user.
   if (process.getuid() !== 0) wrong.push({ adapter, question: "Q", instructions: [locked] });
   for (const options of wrong) await assert.rejects(ask(options), TypeError);
-  assert.deepEqual(starts(), []);
+  assert.equal(wasStarted(), false);
 });

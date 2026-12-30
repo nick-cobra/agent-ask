@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
+import { join } from "node:path";
 import { test } from "node:test";
 import { isAlive, standInAdapter, testFolder } from "../test-support/stand-in.mjs";
 
@@ -59,4 +61,24 @@ test("without the process table, a process that refuses signals is reported", as
   const [{ pid }] = starts();
   process.kill(pid, "SIGKILL");
   assert.deepEqual(remainingProcesses, [pid]);
+});
+
+test("another program that gets the number of the agent is not touched", async (t) => {
+  const { folder, record } = testFolder(t);
+  const startFile = join(folder, "start");
+  withoutTable(t, (file, args, options, done) => {
+    const pid = existsSync(startFile) && Number(readFileSync(startFile, "utf8"));
+    if (!pid) return done(null, "");
+    // The agent has ended, and the next program has its number and group.
+    const time = isAlive(pid) ? "10:00:00" : "11:00:00";
+    done(null, `${pid} 1 ${pid} S Thu Dec 31 ${time} 2026\n`);
+  });
+  const { ask } = await import("../src/index.mjs");
+  const kill = t.mock.method(process, "kill");
+  const adapter = standInAdapter({ record, startFile, output: "a", waitMs: 1_000 });
+  const { ok, remainingProcesses } = await ask({ adapter, question: "Q" });
+  const signals = kill.mock.calls.filter((call) => call.arguments[1] !== 0);
+  assert.equal(ok, true);
+  assert.deepEqual(remainingProcesses, []);
+  assert.deepEqual(signals, []);
 });

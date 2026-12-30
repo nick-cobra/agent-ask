@@ -10,6 +10,7 @@ if (process.argv[3] === "--version") {
   process.exit(0);
 }
 
+writeFileSync(`${scenario.record}.started`, "");
 if (scenario.startFile) writeFileSync(scenario.startFile, String(process.pid));
 
 let question = "";
@@ -25,6 +26,7 @@ const record = {
   files: readdirSync("."),
 };
 
+if (scenario.waitMs) await new Promise((resolve) => setTimeout(resolve, scenario.waitMs));
 if (scenario.lateChild) {
   // Writes to the output of the agent when it is asked to end.
   const child =
@@ -58,9 +60,11 @@ appendFileSync(scenario.record, `${JSON.stringify(record)}\n`);
 
 if (scenario.conversation) process.stdout.write(`conversation ${scenario.conversation}\n`);
 if (scenario.output !== undefined) process.stdout.write(scenario.output);
+if (scenario.cutCharacter) process.stdout.write(Buffer.from([0xe2, 0x82]));
 if (scenario.outputBytes) process.stdout.write("a".repeat(scenario.outputBytes));
 if (scenario.errorBytes) process.stderr.write(`${"e".repeat(scenario.errorBytes)}\n`);
 if (scenario.errorOutput) process.stderr.write(scenario.errorOutput);
+if (scenario.errorTail) process.stderr.write("x".repeat(scenario.errorTail));
 if (scenario.hang) setInterval(() => {}, 1000);
 else {
   process.exitCode = scenario.exitCode ?? 0;

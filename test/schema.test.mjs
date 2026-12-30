@@ -152,6 +152,8 @@ describe("a schema outside the accepted part is refused with its place", () => {
     "another top level": [{ type: "array", items: text }, /the top level/],
     "a wrong pattern": [object({ a: { type: "string", pattern: "(" } }), /"pattern"/],
     "a wrong limit": [object({ a: { type: "string", maxLength: -1 } }), /"maxLength"/],
+    "a repeated name in required": [object({ a: {} }, { required: ["a", "a"] }), /twice/],
+    "a repeated type": [object({ a: { type: ["null", "null"] } }), /repeated/],
     "no text in required": [
       object({}, { required: [{ toString: null }] }),
       /"required" must be a list/,
@@ -162,11 +164,11 @@ describe("a schema outside the accepted part is refused with its place", () => {
   };
   for (const [name, [schema, message]] of Object.entries(cases)) {
     test(name, async (t) => {
-      const { record, starts } = testFolder(t);
+      const { record, wasStarted } = testFolder(t);
       const { failure } = await ask({ adapter: standInAdapter({ record }), question: "Q", schema });
       assert.equal(failure.code, "schema-not-supported");
       assert.match(failure.message, message);
-      assert.deepEqual(starts(), []);
+      assert.equal(wasStarted(), false);
     });
   }
 });

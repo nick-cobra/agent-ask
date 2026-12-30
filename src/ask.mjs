@@ -173,7 +173,7 @@ async function findAgent(program, { environment, cwd, signal, deadline }) {
     cwd,
     env: environment,
     input: "",
-    timeoutMs: Math.max(1, versionDeadline - Date.now()),
+    deadline: versionDeadline,
     signal,
     outputLimit: MAX_VERSION_BYTES,
   });
@@ -226,7 +226,7 @@ function checkOutcome(outcome) {
   const { usage, error } = outcome ?? {};
   const checked = {
     text: text(outcome?.text) ?? "",
-    model: text(outcome?.model),
+    model: text(outcome?.model) || undefined,
     conversation: text(outcome?.conversation),
     usage,
   };
@@ -277,6 +277,9 @@ export async function ask(input) {
   const options = readOptions(input);
   const deadline = Date.now() + options.timeoutMs;
   const { adapter, signal } = options;
+  // Read before the first wait, because the caller can change its environment then.
+  const environment = childEnvironment(options.passEnv);
+  const values = options.passEnv.map((name) => process.env[name]);
   const folders = await Promise.all(options.folders.map((path) => realPath(path, "folder")));
   const images = await Promise.all(options.images.map((path) => realPath(path, "image")));
   const instructions = await Promise.all(
@@ -287,11 +290,10 @@ export async function ask(input) {
       });
     }),
   );
-  const environment = childEnvironment(options.passEnv);
   const secrets = {
     question: options.question,
     instructions,
-    values: options.passEnv.map((name) => process.env[name]),
+    values,
   };
 
   const result = {
@@ -312,8 +314,7 @@ export async function ask(input) {
     ...result,
     ok: false,
     answer: null,
-    // The detail can name a part of the schema that is also private text.
-    failure: failure(code, { detail: detail && cleanError(detail, secrets), ...more }),
+    failure: failure(code, { detail, ...more }),
   });
 
   const unsupported = unsupportedOption(adapter.supports, options);
@@ -363,7 +364,8 @@ export async function ask(input) {
   const verdict = judge(run, { text, cut, options });
   if (verdict.code) {
     return fail(verdict.code, {
-      detail: verdict.detail,
+      // It can name a part of the schema that is also private text.
+      detail: verdict.detail && cleanError(verdict.detail, secrets),
       agentState: run.agentState,
       agentError: cleanError(outcome.error?.text, secrets),
       uncheckedText: text,
@@ -454,14 +456,13 @@ async function askProgram({ program }, call, { environment, deadline, signal, on
     const detail = "The program was replaced during the call.";
     return neverStarted("version-not-supported", { version, detail, remaining: found.remaining });
   }
-  const timeoutMs = Math.max(1, deadline - Date.now());
   const run = await runProgram({
     command: found.command,
     args: prepared.args,
     cwd: prepared.cwd ?? call.privateFolder,
     env: { ...environment, ...prepared.env },
     input: prepared.input ?? call.question,
-    timeoutMs,
+    deadline,
     signal,
     outputLimit: MAX_OUTPUT_BYTES,
     onStart,
@@ -506,7 +507,10 @@ async function askRemote(adapter, call, { deadline, signal, onStart }) {
       cancel();
       throw error;
     }
-    const outcome = checkOutcome(await Promise.race([answer, stopped]));
+    await Promise.race([answer, stopped]);
+    // An adapter that ends properly after the abort can still report what it has.
+    const last = await withinCall(answer, { deadline: Date.now() + READ_TIMEOUT_MS });
+    const outcome = checkOutcome(last.value);
     // Busy code can delay the timer, but not the end of the time.
     if (Date.now() >= deadline) stop("timed-out");
     return { agentState: code ? "stopped" : "ended", code, outcome };

@@ -42,14 +42,18 @@ const formsOf = (text) => [text, JSON.stringify(text).slice(1, -1)];
  * instructions from the last line of an agent's error text.
  */
 export function cleanError(text, { question, instructions, values }) {
-  const lines = String(text ?? "").split(/\r?\n/);
-  let line = lines.findLast((item) => item.trim() !== "") ?? "";
   const whole = [question, ...values].flatMap((item) => [item, item.trim()]).filter(Boolean);
-  // Checked before anything is replaced, because a short text can be part of a longer one.
+  // A text with several lines must go before the last line is chosen.
+  let all = String(text ?? "");
+  for (const item of whole.filter((item) => item.includes("\n"))) {
+    all = all.replaceAll(item, "[removed]");
+  }
+  let line = all.split(/\r?\n/).findLast((item) => item.trim() !== "") ?? "";
+  // Checked before anything is replaced in the line, because a short text can be part of a longer one.
   const short = whole.filter((item) => item.length < LONG_ENOUGH);
   if (short.flatMap(formsOf).some((form) => line.includes(form))) return "";
 
-  const parts = [question, ...instructions]
+  const parts = [question, ...instructions, ...values]
     .flatMap((item) => item.split(/\r?\n/))
     .flatMap((item) => [item, item.trim()]);
   const long = [...whole, ...parts].filter((item) => item.length >= LONG_ENOUGH).flatMap(formsOf);

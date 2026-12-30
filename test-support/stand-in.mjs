@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -60,6 +60,8 @@ export function testFolder(t) {
   return {
     folder,
     record,
+    /** Also true for an agent that ended before it recorded anything. */
+    wasStarted: () => existsSync(`${record}.started`),
     starts() {
       try {
         return readFileSync(record, "utf8")

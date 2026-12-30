@@ -103,7 +103,7 @@ describe("the search for the version", { concurrency: true }, () => {
   };
 
   test("ends with the time of the call", async (t) => {
-    const { folder, record, starts } = testFolder(t);
+    const { folder, record, wasStarted } = testFolder(t);
     const { adapter, pid } = hanging(folder, record);
     const begin = Date.now();
     const result = await ask({ adapter, question: "Q", timeoutMs: 2_000 });
@@ -112,11 +112,11 @@ describe("the search for the version", { concurrency: true }, () => {
     assert.equal(isAlive(pid()), false);
     assert.equal(result.failure.code, "timed-out");
     assert.equal(result.failure.agentState, "never-started");
-    assert.deepEqual(starts(), []);
+    assert.equal(wasStarted(), false);
   });
 
   test("ends with a cancellation", async (t) => {
-    const { folder, record, starts } = testFolder(t);
+    const { folder, record, wasStarted } = testFolder(t);
     const { adapter, pid } = hanging(folder, record);
     const control = new AbortController();
     const pending = ask({ adapter, question: "Q", signal: control.signal });
@@ -128,16 +128,16 @@ describe("the search for the version", { concurrency: true }, () => {
     assert.equal(isAlive(pid()), false);
     assert.equal(result.failure.code, "cancelled");
     assert.equal(result.failure.agentState, "never-started");
-    assert.deepEqual(starts(), []);
+    assert.equal(wasStarted(), false);
   });
 
   test("does not start with an aborted signal", async (t) => {
-    const { folder, record, starts } = testFolder(t);
+    const { folder, record, wasStarted } = testFolder(t);
     const { adapter, pid } = hanging(folder, record);
     const result = await ask({ adapter, question: "Q", signal: AbortSignal.abort() });
     assert.equal(result.failure.code, "cancelled");
     assert.equal(pid(), null);
-    assert.deepEqual(starts(), []);
+    assert.equal(wasStarted(), false);
   });
 });
 

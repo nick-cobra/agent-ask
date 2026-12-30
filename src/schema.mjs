@@ -65,8 +65,12 @@ export function checkSchema(schema) {
     }
 
     const types = [node.type].flat();
-    if (has(node, "type") && (types.length === 0 || types.some((type) => !TYPES.includes(type)))) {
-      return `${place}: "type" has an unknown value`;
+    const isRepeated = (list) => new Set(list).size < list.length;
+    if (
+      has(node, "type") &&
+      (types.length === 0 || isRepeated(types) || types.some((type) => !TYPES.includes(type)))
+    ) {
+      return `${place}: "type" has an unknown or repeated value`;
     }
     for (const key of COUNTS) {
       if (has(node, key) && !(Number.isSafeInteger(node[key]) && node[key] >= 0)) {
@@ -102,6 +106,7 @@ export function checkSchema(schema) {
       if (!Array.isArray(required) || required.some((name) => typeof name !== "string")) {
         return `${place}: "required" must be a list of texts`;
       }
+      if (isRepeated(required)) return `${place}: "required" names a property twice`;
       const optional = names.find((name) => !required.includes(name));
       if (optional !== undefined) {
         return `${place}: "${optional}" must be in "required"; use null for a value that can be absent`;

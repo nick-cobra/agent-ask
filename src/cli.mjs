@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { addAbortSignal } from "node:stream";
@@ -62,6 +62,8 @@ async function readInput(stream, signal) {
 async function readJson(file) {
   let text;
   try {
+    // Reading something else, such as a pipe, could wait without an end.
+    if (!(await stat(file)).isFile()) throw new Error("not a file");
     text = await readFile(file, "utf8");
   } catch {
     throw new WrongUse(`file not found: ${file}`);

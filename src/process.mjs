@@ -114,6 +114,9 @@ class Family {
 
   #findIn(table) {
     const living = new Map();
+    // After the end of the agent, the system can give its number to another program.
+    const root = table.find((row) => row.pid === this.root);
+    const isOther = root && (this.#known.get(root.pid) ?? root.start) !== root.start;
     for (const row of table) {
       if (this.#known.get(row.pid) === row.start) living.set(row.pid, row);
     }
@@ -121,7 +124,8 @@ class Family {
       found = false;
       for (const row of table) {
         if (living.has(row.pid) || row.pid === process.pid) continue;
-        if (row.group === this.root || row.pid === this.root || living.has(row.parent)) {
+        const isOwn = !isOther && (row.group === this.root || row.pid === this.root);
+        if (isOwn || living.has(row.parent)) {
           living.set(row.pid, row);
           found = true;
         }
@@ -174,18 +178,26 @@ function collectStart(stream, limit, onOverflow) {
     bytes += chunk.length;
     if (bytes > limit) onOverflow();
   });
-  return () => text;
+  // A character that is cut at the end must not disappear without a sign.
+  return () => (bytes > limit ? text : text + decoder.end());
 }
 
 /** Keeps the last `limit` bytes of a stream, because an error stands at the end. */
 function collectEnd(stream, limit) {
   let kept = Buffer.alloc(0);
+  let total = 0;
   stream.on("data", (chunk) => {
     if (stream.isComplete) return;
+    total += chunk.length;
     kept = Buffer.concat([kept, chunk]);
     if (kept.length > 2 * limit) kept = kept.subarray(-limit);
   });
-  return () => kept.subarray(-limit).toString("utf8");
+  return () => {
+    if (total <= limit) return kept.toString("utf8");
+    // The first line can be cut, and a part of a private text would not be recognised.
+    const text = kept.subarray(-limit).toString("utf8");
+    return text.includes("\n") ? text.slice(text.indexOf("\n") + 1) : "";
+  };
 }
 
 /**
@@ -215,7 +227,7 @@ export async function runProgram({
   cwd,
   env,
   input,
-  timeoutMs,
+  deadline,
   signal,
   outputLimit,
   onStart,
@@ -248,7 +260,7 @@ export async function runProgram({
   const family = new Family(child.pid);
   family.look();
   const watch = setInterval(() => family.look(), LOOK_EVERY_MS);
-  const timer = setTimeout(() => stop("timed-out"), timeoutMs);
+  const timer = setTimeout(() => stop("timed-out"), Math.max(0, deadline - Date.now()));
   const cancel = () => stop("cancelled");
   signal?.addEventListener("abort", cancel, { once: true });
   let callerError = null;
@@ -265,7 +277,11 @@ export async function runProgram({
   }
 
   // The agent is done when its own program has ended. Its children do not count.
-  const stopReason = await Promise.race([ended.then(() => null), stopped]);
+  const stopReason = await Promise.race([
+    // A busy computer can delay the timer, but not the end of the time.
+    ended.then(() => (Date.now() >= deadline ? "timed-out" : null)),
+    stopped,
+  ]);
   clearTimeout(timer);
   clearInterval(watch);
   signal?.removeEventListener("abort", cancel);
