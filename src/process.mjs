@@ -10,7 +10,7 @@ const LOOK_TIMEOUT_MS = 1_000;
 const FORCE_AFTER_MS = 5_000;
 // With one last look, the end of the output and the deletion of the folder, a
 // call still returns within 10 seconds.
-const GIVE_UP_AFTER_MS = 6_500;
+const GIVE_UP_AFTER_MS = 6_000;
 const POLL_MS = 50;
 const DRAIN_QUIET_MS = 50;
 const DRAIN_LIMIT_MS = 500;
@@ -97,6 +97,8 @@ function exists(pid) {
  */
 class Family {
   #known = new Map();
+  // After the end of the agent, the system can give its number to another program.
+  #rootIsOther = false;
   #living;
 
   constructor(root) {
@@ -114,9 +116,8 @@ class Family {
 
   #findIn(table) {
     const living = new Map();
-    // After the end of the agent, the system can give its number to another program.
     const root = table.find((row) => row.pid === this.root);
-    const isOther = root && (this.#known.get(root.pid) ?? root.start) !== root.start;
+    if (root && (this.#known.get(root.pid) ?? root.start) !== root.start) this.#rootIsOther = true;
     for (const row of table) {
       if (this.#known.get(row.pid) === row.start) living.set(row.pid, row);
     }
@@ -124,7 +125,7 @@ class Family {
       found = false;
       for (const row of table) {
         if (living.has(row.pid) || row.pid === process.pid) continue;
-        const isOwn = !isOther && (row.group === this.root || row.pid === this.root);
+        const isOwn = !this.#rootIsOther && (row.group === this.root || row.pid === this.root);
         if (isOwn || living.has(row.parent)) {
           living.set(row.pid, row);
           found = true;
@@ -132,12 +133,15 @@ class Family {
       }
     }
     for (const row of living.values()) this.#known.set(row.pid, row.start);
+    // A member can start another one while the table is read. The group knows both.
+    if (living.size === 0 && !this.#rootIsOther && exists(-this.root)) return [this.root];
     return [...living.keys()];
   }
 
   /** Without the table: the members of the last look, and the group as a whole. */
   #guess() {
     const living = this.#living.filter((pid) => pid !== this.root && exists(pid));
+    if (this.#rootIsOther) return living;
     return exists(this.root) || exists(-this.root) ? [this.root, ...living] : living;
   }
 
@@ -233,6 +237,7 @@ export async function runProgram({
   onStart,
 }) {
   if (signal?.aborted) return { started: false, code: "cancelled", remaining: [] };
+  if (Date.now() >= deadline) return { started: false, code: "timed-out", remaining: [] };
   const child = spawn(command, args, {
     cwd,
     // Node.js adds this variable by itself when it is not named here.
@@ -264,7 +269,9 @@ export async function runProgram({
   const cancel = () => stop("cancelled");
   signal?.addEventListener("abort", cancel, { once: true });
   let callerError = null;
+  // Starting the program can also take long. The question is not sent after the end.
   if (signal?.aborted) cancel();
+  else if (Date.now() >= deadline) stop("timed-out");
   else {
     child.stdin.end(input);
     try {

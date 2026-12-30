@@ -69,6 +69,26 @@ test("a type that is not a text is refused", () => {
   }
 });
 
+test("a name of a definition can have any character that needs no escape", () => {
+  const named = (name) => ({
+    ...object({ a: { $ref: `#/$defs/${name}` } }),
+    $defs: { [name]: { type: "string" } },
+  });
+  for (const name of ["v1+beta", "with space", "größe"]) {
+    assert.equal(checkSchema(named(name)), null);
+    assert.match(checkValue(named(name), { a: 1 }), /wrong type/);
+  }
+});
+
+test("definitions that multiply the work end with a clear result", () => {
+  const next = { type: "array", items: { anyOf: [{ $ref: "#/$defs/n" }, { $ref: "#/$defs/n" }] } };
+  const branching = { ...object({ a: { $ref: "#/$defs/n" } }), $defs: { n: next } };
+  let a = 1;
+  for (let depth = 0; depth < 60; depth++) a = [a];
+  assert.equal(checkSchema(branching), null);
+  assert.notEqual(checkValue(branching, { a }), null);
+});
+
 test("a type can be a list also at the top level", () => {
   assert.equal(checkSchema({ ...complete, type: ["object"] }), null);
 });

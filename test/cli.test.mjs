@@ -237,6 +237,7 @@ describe("an error line of the agent that repeats private text", () => {
       value: "secret-value-123",
     },
     "a value in several lines": { question: "Is it good?", value: "first-secret\nlast-secret" },
+    "a short value in two lines": { question: "Is it good?", value: "ab\ncd", empty: true },
     short: { question: "Why?", value: "abc" },
     "short, inside the question": { question: "The token is abc", value: "abc", empty: true },
   };
@@ -250,6 +251,8 @@ describe("an error line of the agent that repeats private text", () => {
         output: `about: ${question}`,
         errorOutput: `first line\nfailed: ${JSON.stringify(question)} ${question.split("\n").at(-1)} with ${value}\n`,
         exitCode: 1,
+        model: `model for ${value}`,
+        usage: { note: value },
       };
       const parts = [...question.split("\n"), ...value.split("\n")];
       const assertClean = (text) => {

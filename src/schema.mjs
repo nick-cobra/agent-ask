@@ -24,7 +24,9 @@ const KEYWORDS = new Set([
   "$defs",
 ]);
 const COUNTS = ["minLength", "maxLength", "minItems", "maxItems"];
-const REFERENCE = /^#\/\$defs\/([A-Za-z0-9_.-]+)$/;
+const REFERENCE = /^#\/\$defs\/([^/~%]+)$/;
+// Definitions that branch and refer to each other can multiply the work without an end.
+const MAX_STEPS = 1_000_000;
 
 const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 const has = (object, key) => Object.hasOwn(object, key);
@@ -58,7 +60,7 @@ export function checkSchema(schema) {
     if (has(node, "$ref")) {
       const name = typeof node.$ref === "string" ? REFERENCE.exec(node.$ref)?.[1] : undefined;
       if (!name)
-        return `${place}: $ref must have the form "#/$defs/NAME", with letters, digits, "_", "." and "-" in NAME`;
+        return `${place}: $ref must have the form "#/$defs/NAME", without "/", "~" and "%" in NAME`;
       if (!has(definitions, name)) return `${place}: $ref names "${name}", which is not in $defs`;
       if (Object.keys(node).length > 1) return `${place}: $ref allows no other keyword beside it`;
       return null;
@@ -114,8 +116,9 @@ export function checkSchema(schema) {
       const unknown = required.find((name) => !names.includes(name));
       if (unknown !== undefined)
         return `${place}: "required" names the unknown property "${unknown}"`;
-    } else if (["properties", "required", "additionalProperties"].some((key) => has(node, key))) {
-      return `${place}: properties need "type": "object"`;
+    } else {
+      const key = ["properties", "required", "additionalProperties"].find((key) => has(node, key));
+      if (key) return `${place}: "${key}" needs "type": "object"`;
     }
 
     for (const [name, child] of Object.entries(node.properties ?? {})) {
@@ -189,7 +192,9 @@ function same(a, b) {
 
 /** Returns where the value breaks a schema that `checkSchema` accepted, or null. */
 export function checkValue(schema, value) {
+  let steps = 0;
   const visit = (node, item, place) => {
+    if (++steps > MAX_STEPS) return `${place}: too much work to check`;
     if (has(node, "$ref")) return visit(schema.$defs[REFERENCE.exec(node.$ref)[1]], item, place);
 
     const type = typeOf(item);

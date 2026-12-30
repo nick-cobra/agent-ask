@@ -66,11 +66,14 @@ test("without the process table, a process that refuses signals is reported", as
 test("another program that gets the number of the agent is not touched", async (t) => {
   const { folder, record } = testFolder(t);
   const startFile = join(folder, "start");
+  let later = 0;
   withoutTable(t, (file, args, options, done) => {
     const pid = existsSync(startFile) && Number(readFileSync(startFile, "utf8"));
     if (!pid) return done(null, "");
     // The agent has ended, and the next program has its number and group.
     const time = isAlive(pid) ? "10:00:00" : "11:00:00";
+    // Later looks fail. What is known about the number must stay.
+    if (!isAlive(pid) && ++later > 1) return done(new Error("no ps"));
     done(null, `${pid} 1 ${pid} S Thu Dec 31 ${time} 2026\n`);
   });
   const { ask } = await import("../src/index.mjs");

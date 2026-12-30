@@ -438,6 +438,16 @@ test("an incomplete character at the end of an answer does not disappear", async
   assert.equal(failure.code, "schema-mismatch");
 });
 
+test("a usage that JSON cannot print is left out", async (t) => {
+  const { record } = testFolder(t);
+  let usage = {};
+  for (let depth = 0; depth < 50_000; depth++) usage = { usage };
+  const read = () => ({ text: "a", usage });
+  const result = await ask({ adapter: standInAdapter({ record }, { read }), question: "Q" });
+  assert.equal(result.ok, true);
+  assert.equal(result.usage, null);
+});
+
 test("an empty model name counts as not reported", async (t) => {
   const { record } = testFolder(t);
   const adapter = standInAdapter({ record, output: "a", model: "" });
@@ -472,9 +482,15 @@ test("a name in the schema that is also the question is not in the message", asy
 test("a reader that hangs does not hold the call", async (t) => {
   const { record } = testFolder(t);
   const read = () => new Promise(() => {});
-  for (const scenario of [{ output: "a" }, { output: "a", hang: true }]) {
+  // Also when the call still has much time.
+  for (const [scenario, timeoutMs] of [
+    [{ output: "a" }, 60_000],
+    [{ output: "a", hang: true }, 1_500],
+  ]) {
+    const begin = Date.now();
     const adapter = standInAdapter({ record, ...scenario }, { read });
-    const { failure, remainingFolder } = await ask({ adapter, question: "Q", timeoutMs: 1_500 });
+    const { failure, remainingFolder } = await ask({ adapter, question: "Q", timeoutMs });
+    assert.ok(Date.now() - begin < 1_500 + 10_000);
     assert.equal(failure.code, "timed-out");
     assert.equal(failure.agentState, scenario.hang ? "stopped" : "ended");
     assert.equal(failure.uncheckedText, "a");

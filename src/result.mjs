@@ -37,26 +37,40 @@ const MAX_ERROR_LENGTH = 500;
 // An agent often prints its input as JSON, where some characters look different.
 const formsOf = (text) => [text, JSON.stringify(text).slice(1, -1)];
 
+/** Every private text, as whole texts and as the lines of longer ones. */
+function privateTexts({ question, instructions, values }) {
+  const whole = [question, ...values].flatMap((item) => [item, item.trim()]).filter(Boolean);
+  const parts = [question, ...instructions, ...values]
+    .flatMap((item) => item.split(/\r?\n/))
+    .flatMap((item) => [item, item.trim()]);
+  return {
+    whole,
+    short: whole.filter((item) => item.length < LONG_ENOUGH).flatMap(formsOf),
+    long: [...whole, ...parts].filter((item) => item.length >= LONG_ENOUGH).flatMap(formsOf),
+  };
+}
+
+export function hasPrivateText(text, secrets) {
+  const { short, long } = privateTexts(secrets);
+  return [...short, ...long].some((form) => text.includes(form));
+}
+
 /**
  * Removes the question, passed values and longer lines of the question and the
  * instructions from the last line of an agent's error text.
  */
-export function cleanError(text, { question, instructions, values }) {
-  const whole = [question, ...values].flatMap((item) => [item, item.trim()]).filter(Boolean);
+export function cleanError(text, secrets) {
+  const { whole, short, long } = privateTexts(secrets);
   // A text with several lines must go before the last line is chosen.
   let all = String(text ?? "");
   for (const item of whole.filter((item) => item.includes("\n"))) {
+    if (item.length < LONG_ENOUGH && all.includes(item)) return "";
     all = all.replaceAll(item, "[removed]");
   }
   let line = all.split(/\r?\n/).findLast((item) => item.trim() !== "") ?? "";
-  // Checked before anything is replaced in the line, because a short text can be part of a longer one.
-  const short = whole.filter((item) => item.length < LONG_ENOUGH);
-  if (short.flatMap(formsOf).some((form) => line.includes(form))) return "";
-
-  const parts = [question, ...instructions, ...values]
-    .flatMap((item) => item.split(/\r?\n/))
-    .flatMap((item) => [item, item.trim()]);
-  const long = [...whole, ...parts].filter((item) => item.length >= LONG_ENOUGH).flatMap(formsOf);
+  // Checked before anything is replaced in the line, because a short text can be
+  // part of a longer one.
+  if (short.some((form) => line.includes(form))) return "";
   // Longest first, so a part never destroys a longer text that contains it.
   for (const form of [...new Set(long)].sort((a, b) => b.length - a.length)) {
     line = line.replaceAll(form, "[removed]");

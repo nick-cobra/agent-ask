@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkAdapter, WrongUse } from "./adapter.mjs";
 import { fileIdentity, findProgram, runProgram } from "./process.mjs";
-import { cleanError, failure, failureCodes } from "./result.mjs";
+import { cleanError, failure, failureCodes, hasPrivateText } from "./result.mjs";
 import { checkSchema, checkValue } from "./schema.mjs";
 
 const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
@@ -13,7 +13,7 @@ export const MAX_ANSWER_BYTES = 8 * 1024 * 1024;
 const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 const VERSION_TIMEOUT_MS = 20_000;
 const MAX_VERSION_BYTES = 64 * 1024;
-const READ_TIMEOUT_MS = 500;
+const READ_TIMEOUT_MS = 1_000;
 const DELETE_TIMEOUT_MS = 1_000;
 
 const PASSED_VARIABLES = [
@@ -220,6 +220,16 @@ async function withinCall(promise, { deadline, signal }) {
   }
 }
 
+/** The result must also work as JSON. */
+function isPrintable(value) {
+  try {
+    JSON.stringify(value, null, 2);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Accepts only what the contract allows, because this comes from outside the library. */
 function checkOutcome(outcome) {
   const text = (value) => (typeof value === "string" ? value : undefined);
@@ -228,7 +238,7 @@ function checkOutcome(outcome) {
     text: text(outcome?.text) ?? "",
     model: text(outcome?.model) || undefined,
     conversation: text(outcome?.conversation),
-    usage,
+    usage: isPrintable(usage) ? usage : undefined,
   };
   const malformed = outcome?.text !== undefined && text(outcome.text) === undefined;
   if (error || malformed) {
@@ -238,14 +248,14 @@ function checkOutcome(outcome) {
   return checked;
 }
 
-async function readOutcome(program, run, call, deadline) {
+async function readOutcome(program, run, call) {
   const error = { text: run.stderr };
   const unread = () => ({ ...checkOutcome({ text: run.stdout, error }), unread: true });
   try {
-    // The output of a stopped agent is read after the end of the call, but not for long.
+    // Everything is there already, so this must not hold the call.
     const { value: outcome, code } = await withinCall(
       (async () => program.read({ ...run, call }))(),
-      { deadline: Math.max(deadline, Date.now() + READ_TIMEOUT_MS) },
+      { deadline: Date.now() + READ_TIMEOUT_MS },
     );
     if (code) return { ...unread(), late: true };
     // A failed program never gives an answer, also when its adapter missed the failure.
@@ -363,6 +373,9 @@ export async function ask(input) {
   const { text, cut } = limitText(outcome.text ?? "");
   const verdict = judge(run, { text, cut, options });
   if (verdict.code) {
+    // After a failure, private text is only in the unchecked text.
+    if (hasPrivateText(result.answeredModel, secrets)) result.answeredModel = "not reported";
+    if (hasPrivateText(JSON.stringify(result.usage), secrets)) result.usage = null;
     return fail(verdict.code, {
       // It can name a part of the schema that is also private text.
       detail: verdict.detail && cleanError(verdict.detail, secrets),
@@ -469,7 +482,7 @@ async function askProgram({ program }, call, { environment, deadline, signal, on
   });
   const remaining = [...found.remaining, ...run.remaining];
   if (!run.started) return neverStarted(run.code, { version, remaining });
-  const outcome = await readOutcome(program, run, call, deadline);
+  const outcome = await readOutcome(program, run, call);
   return {
     version,
     remaining,
