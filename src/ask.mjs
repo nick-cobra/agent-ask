@@ -4,19 +4,14 @@ import { join } from "node:path";
 import { checkAdapter, WrongUse } from "./adapter.mjs";
 import { readTextFile } from "./file.mjs";
 import { fileIdentity, findProgram, runProgram } from "./process.mjs";
-import {
-  cleanError,
-  cleanMessage,
-  failure,
-  failureCodes,
-  hasPrivateText,
-  nameHider,
-} from "./result.mjs";
+import { failure, failureCodes, lastErrorLine, privacyCheck } from "./result.mjs";
 import { checkSchema, checkValue, readSchema } from "./schema.mjs";
 
 const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
 const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 export const MAX_ANSWER_BYTES = 8 * 1024 * 1024;
+// The question together with the instruction files.
+export const MAX_QUESTION_BYTES = 8 * 1024 * 1024;
 // The output of an agent contains its answer and its own notes about the work.
 const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 const VERSION_TIMEOUT_MS = 20_000;
@@ -354,16 +349,19 @@ export async function ask(input) {
       }
     }),
   );
-  const secrets = {
-    question: options.question,
-    instructions,
-    values,
-  };
-  const show = nameHider(secrets);
+  const size = [options.question, ...instructions].reduce(
+    (sum, text) => sum + Buffer.byteLength(text),
+    0,
+  );
+  if (size > MAX_QUESTION_BYTES) {
+    throw new WrongUse("the question and its instruction files have more than 8 MB");
+  }
+  const isPrivate = privacyCheck({ question: options.question, instructions, values });
 
   const result = {
     ok: false,
     answer: null,
+    answerText: null,
     agent: adapter.name,
     agentVersion: null,
     requestedModel: options.model ?? null,
@@ -377,25 +375,22 @@ export async function ask(input) {
   };
   // After a failure, private text of the agent is only in the unchecked text.
   const reported = () => {
-    const isPrivate = (value) => {
+    const mustGo = (value) => {
       const json = jsonOf(value);
-      return json === null || (value !== null && hasPrivateText(json, secrets));
+      return json === null || (value !== null && isPrivate(json));
     };
     const { answeredModel, agentVersion, usage, conversation } = result;
     const isOwn = conversation === options.conversation;
     return {
       answeredModel:
-        answeredModel === "not reported" || isPrivate(answeredModel)
-          ? "not reported"
-          : answeredModel,
-      agentVersion: isPrivate(agentVersion) ? null : agentVersion,
-      usage: isPrivate(usage) ? null : usage,
-      conversation: !isOwn && isPrivate(conversation) ? null : conversation,
+        answeredModel === "not reported" || mustGo(answeredModel) ? "not reported" : answeredModel,
+      agentVersion: mustGo(agentVersion) ? null : agentVersion,
+      usage: mustGo(usage) ? null : usage,
+      conversation: !isOwn && mustGo(conversation) ? null : conversation,
     };
   };
-  const fail = (code, { detail, ...more } = {}) => {
-    const problem = failure(code, { detail, ...more });
-    problem.message = cleanMessage(problem, secrets);
+  const fail = (code, more) => {
+    const problem = failure(code, { ...more, isPrivate });
     return { ...result, ...reported(), ok: false, answer: null, failure: problem };
   };
 
@@ -403,7 +398,7 @@ export async function ask(input) {
   const unsupported = unsupportedOption(adapter.supports, options);
   if (unsupported) return fail("option-not-supported", { detail: `Option: ${unsupported}.` });
   if (options.schema !== undefined) {
-    const { schema, problem = checkSchema(schema, show) } = readSchema(options.schema);
+    const { schema, problem = checkSchema(schema) } = readSchema(options.schema);
     if (problem) {
       return fail("schema-not-supported", { detail: problem });
     }
@@ -440,7 +435,7 @@ export async function ask(input) {
   if (run.agentState === "never-started") {
     return fail(run.code, {
       detail: run.detail,
-      agentError: cleanError(run.adapterText, secrets),
+      agentError: lastErrorLine(run.adapterText ?? "", isPrivate),
     });
   }
 
@@ -452,21 +447,27 @@ export async function ask(input) {
     result.turnStored = "unknown";
   }
   const { text, cut } = limitText(outcome.text ?? "");
-  const verdict = judge(run, { text, cut, options, show });
+  const verdict = judge(run, { text, cut, options });
   if (verdict.code) {
     return fail(verdict.code, {
       detail: verdict.detail,
       agentState: run.agentState,
-      agentError: cleanError(outcome.error?.text, secrets),
+      agentError: lastErrorLine(outcome.error?.text ?? "", isPrivate),
       uncheckedText: text,
       uncheckedTextCut: cut,
     });
   }
-  return { ...result, ok: true, answer: verdict.answer, turnStored: options.keep ? "yes" : "no" };
+  return {
+    ...result,
+    ok: true,
+    answer: verdict.answer,
+    answerText: text,
+    turnStored: options.keep ? "yes" : "no",
+  };
 }
 
 /** Decides whether the text of an agent is an answer. */
-function judge({ code, outcome }, { text, cut, options, show }) {
+function judge({ code, outcome }, { text, cut, options }) {
   if (code === "output-too-large") {
     // Without a long answer, only the notes of the agent were too long.
     return cut && !outcome.unread
@@ -494,7 +495,7 @@ function judge({ code, outcome }, { text, cut, options, show }) {
   if (hasInfinity(answer))
     return { code: "schema-mismatch", detail: "It contains a number that is too large." };
   if (jsonOf(answer) === null) return { code: "schema-mismatch", detail: "#: nested too deeply" };
-  const problem = checkValue(options.schema, answer, show);
+  const problem = checkValue(options.schema, answer);
   return problem ? { code: "schema-mismatch", detail: problem } : { answer };
 }
 

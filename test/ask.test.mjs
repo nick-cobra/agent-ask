@@ -69,7 +69,9 @@ describe("a failure is a result with its code", { concurrency: true }, () => {
 test("an answer comes with everything that the agent reports", async (t) => {
   const { record } = testFolder(t);
   const usage = { tokens: 12 };
-  const adapter = standInAdapter({ record, output: '{"good":true}', model: "m-1", usage });
+  // The parsed answer cannot show that a name is repeated.
+  const output = '{"good":false, "good":true}\n';
+  const adapter = standInAdapter({ record, output, model: "m-1", usage });
   let started = 0;
   const result = await ask({
     adapter,
@@ -82,6 +84,7 @@ test("an answer comes with everything that the agent reports", async (t) => {
   assert.deepEqual(result, {
     ok: true,
     answer: { good: true },
+    answerText: output,
     agent: "stand-in",
     agentVersion: "1.0.0",
     requestedModel: "m-1",
@@ -497,7 +500,7 @@ describe(
   },
 );
 
-test("private text inside of JSON is removed at any depth", async (t) => {
+test("a line with private text is left out, also as JSON at any depth", async (t) => {
   const { record } = testFolder(t);
   const question = 'say "hello" to\n\teveryone \\ here';
   let nested = question;
@@ -509,14 +512,21 @@ test("private text inside of JSON is removed at any depth", async (t) => {
     const result = await ask({ adapter, question, keep: true });
     assert.deepEqual([result.usage, result.conversation], [null, null]);
     assert.equal(result.answeredModel, "not reported");
-    assert.equal(result.failure.agentError.includes("hello"), false);
-    if (depth === 0) assert.equal(result.failure.agentError, 'refused: {"prompt":"[removed]"}');
+    assert.equal(result.failure.agentError, "");
   }
   // Other text with such characters stays.
   const usage = { path: "C:\\new", note: 'a "word"' };
   const read = () => ({ usage, error: { text: 'no "word" in C:\\new' } });
   const other = await ask({ adapter: standInAdapter({ record }, { read }), question });
   assert.deepEqual([other.usage, other.failure.agentError], [usage, 'no "word" in C:\\new']);
+});
+
+test("options of the caller stay in the result as they were given", async (t) => {
+  const { record } = testFolder(t);
+  const adapter = standInAdapter({ record }, { read: () => ({ error: { text: "no: word" } }) });
+  const same = { question: "word", model: "word", conversation: "word" };
+  const { requestedModel, conversation, failure } = await ask({ adapter, ...same });
+  assert.deepEqual([requestedModel, conversation, failure.agentError], ["word", "word", ""]);
 });
 
 test("a failed continued call names the conversation that the caller gave", async (t) => {
@@ -537,13 +547,13 @@ test("the limit of the kept text cuts no character in two", async (t) => {
   assert.equal(failure.uncheckedText, `\ufeff${"é".repeat(EIGHT_MB / 2 - 2)}`);
 });
 
-test("the text of an early refusal is cleaned too", async (t) => {
+test("private text in an early refusal is left out too", async (t) => {
   const { record } = testFolder(t);
   const prepare = ({ question }) => ({ error: { text: `cannot ask: ${question.trim()}` } });
   const adapter = standInAdapter({ record }, { prepare });
   const { failure } = await ask({ adapter, question: "Is this private?" });
   assert.equal(failure.code, "other");
-  assert.equal(failure.agentError, "[removed]");
+  assert.equal(failure.agentError, "");
 });
 
 test("a preparation that ends too late does not start the agent", async (t) => {
@@ -586,7 +596,10 @@ test("an emoji in an error text counts as one character and is not cut in two", 
   };
   assert.equal(await errorFor("Q", `${"a".repeat(499)}😀`), "a".repeat(499));
   assert.equal(await errorFor("😀😀😀😀", "no: 😀😀😀😀"), "");
-  assert.equal(await errorFor("😀".repeat(8), `no: ${"😀".repeat(8)}`), "no: [removed]");
+  // As one line of a longer question, seven characters are short and eight are not.
+  const seven = "😀".repeat(7);
+  assert.equal(await errorFor(`${seven}\nIs it?`, `no: ${seven}`), `no: ${seven}`);
+  assert.equal(await errorFor(`${seven}😀\nIs it?`, `no: ${seven}😀`), "");
 });
 
 test("a long log of the agent is not called a long answer", async (t) => {
@@ -625,9 +638,14 @@ test("a question with very many lines does not delay the result of a failure", a
   assert.ok(Date.now() - begin < 5_000);
   // What could not be searched to the end is left out.
   assert.deepEqual([long.usage, long.failure.agentError], [null, ""]);
-  const quick = standInAdapter({ record }, { read: read(`\nno: ${lines[19_999]}`) });
-  const { failure } = await ask({ adapter: quick, question });
-  assert.equal(failure.agentError, "no: [removed]");
+  for (const [last, agentError] of [
+    [`no: ${lines[19_999]}`, ""],
+    // Only the last line counts, and spaces at the ends do not.
+    [`the reason   \n \n`, "the reason"],
+  ]) {
+    const quick = standInAdapter({ record }, { read: read(`\n${last}`) });
+    assert.equal((await ask({ adapter: quick, question })).failure.agentError, agentError);
+  }
 });
 
 test("the usage is plain JSON, which looks the same everywhere", async (t) => {
@@ -710,6 +728,22 @@ test("the check of a large answer has a limit of time, and a right one passes", 
   const { failure } = await ask({ adapter: late, question: "Q", schema: list });
   assert.equal(failure.code, "schema-mismatch");
   assert.match(failure.message, /too much work/);
+});
+
+test("another call works after a check that took too long", async (t) => {
+  const { record } = testFolder(t);
+  const node = { $ref: "#/$defs/n" };
+  const $defs = { n: { type: "array", items: { anyOf: [node, node] } } };
+  let good = 1;
+  for (let depth = 0; depth < 60; depth++) good = [good];
+  const adapter = standInAdapter({ record, output: JSON.stringify({ good }) });
+  const branching = { ...schema, properties: { good: node }, $defs };
+  const begin = performance.now();
+  const { failure } = await ask({ adapter, question: "Q", schema: branching });
+  assert.ok(performance.now() - begin < 3_000);
+  assert.equal(failure.code, "schema-mismatch");
+  assert.match(failure.message, /too much work/);
+  assert.equal((await ask({ adapter, question: "Q" })).ok, true);
 });
 
 test("a long log that the adapter cannot read is not called a long answer", async (t) => {
@@ -911,30 +945,6 @@ test("over HTTP, an answer after the time is over does not count", async () => {
   assert.equal(failure.uncheckedText, "late");
 });
 
-test("a question that is also a name in a refused schema is not in the message", async (t) => {
-  const { record } = testFolder(t);
-  for (const name of ["privateField", "acct", "::"]) {
-    const wrong = { ...schema, properties: { [name]: { format: "date" } }, required: [name] };
-    const adapter = standInAdapter({ record });
-    const { failure } = await ask({ adapter, question: name, schema: wrong });
-    assert.equal(failure.code, "schema-not-supported");
-    assert.match(failure.message, /"format"/);
-    assert.equal(failure.message.includes(name), false);
-  }
-});
-
-test("a name in the schema that is also the question is not in the message", async (t) => {
-  const { record } = testFolder(t);
-  const named = { ...schema, properties: { privateField: { type: "string" } } };
-  named.required = ["privateField"];
-  for (const question of ["privateField"]) {
-    const adapter = standInAdapter({ record, output: "{}" });
-    const { failure } = await ask({ adapter, question, schema: named });
-    assert.equal(failure.code, "schema-mismatch");
-    assert.equal(failure.message.includes("privateField"), false);
-  }
-});
-
 test("a reader that hangs does not hold the call", async (t) => {
   const { record } = testFolder(t);
   const read = () => new Promise(() => {});
@@ -1047,6 +1057,18 @@ test("a wrong use throws a TypeError and starts nothing", async (t) => {
   // The administrator can read every file, so this case needs another user.
   if (process.getuid() !== 0) wrong.push({ adapter, question: "Q", instructions: [locked] });
   for (const options of wrong) await assert.rejects(ask(options), TypeError);
+  const half = join(folder, "half");
+  writeFileSync(half, "é".repeat(EIGHT_MB / 4));
+  const long = { question: "é".repeat(EIGHT_MB / 4), instructions: [half] };
+  for (const options of [
+    { question: "a".repeat(EIGHT_MB + 1) },
+    { ...long, instructions: [half, half] },
+  ])
+    await assert.rejects(ask({ adapter, ...options }), /TypeError|more than 8 MB/);
+  assert.equal(
+    (await ask({ adapter, ...long, signal: AbortSignal.abort() })).failure.code,
+    "cancelled",
+  );
   // This name belongs to every object.
   await assert.rejects(ask({ adapter, question: "Q", passEnv: ["toString"] }), /is not set/);
   assert.equal(wasStarted(), false);

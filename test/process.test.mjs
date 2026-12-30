@@ -245,6 +245,28 @@ test("a private folder that cannot be deleted is reported", { skip }, async (t) 
   assert.equal(locked, join(result.remainingFolder, "locked"));
 });
 
+test("the path of a folder stays also when a short question occurs in it", { skip }, async (t) => {
+  const { record } = testFolder(t);
+  let locked;
+  const errorOutput = "[limit-reached] see /help";
+  const adapter = standInAdapter({ record, output: "", errorOutput, exitCode: 1 });
+  const { prepare } = adapter.program;
+  adapter.program.prepare = (call) => {
+    locked = join(call.privateFolder, "locked");
+    mkdirSync(locked);
+    writeFileSync(join(locked, "file"), "");
+    chmodSync(locked, 0o500);
+    return prepare(call);
+  };
+  const { failure, remainingFolder } = await ask({ adapter, question: "/" });
+  chmodSync(locked, 0o700);
+  t.after(() =>
+    import("node:fs").then(({ rmSync }) => rmSync(remainingFolder, { recursive: true })),
+  );
+  assert.deepEqual([failure.code, failure.agentError], ["limit-reached", ""]);
+  assert.equal(locked, join(remainingFolder, "locked"));
+});
+
 test("output over the limit is noticed also when it arrives after the end", async () => {
   const start = () =>
     runProgram({

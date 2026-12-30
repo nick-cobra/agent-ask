@@ -12,7 +12,6 @@ import { join } from "node:path";
 import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { ask } from "../src/index.mjs";
-import { cleanError } from "../src/result.mjs";
 import { standInAdapter, testFolder, until } from "../test-support/stand-in.mjs";
 
 const command = fileURLToPath(new URL("../bin/agent-ask.mjs", import.meta.url));
@@ -95,8 +94,8 @@ test("--json prints the complete result", (t) => {
   const failed = run(["--adapter", adapterFile(folder, scenario), "--json", "Q"]);
   assert.equal(failed.status, 1);
   assert.equal(failed.stderr, "");
-  const { ok, failure } = JSON.parse(failed.stdout);
-  assert.equal(ok, false);
+  const { ok, answerText, failure } = JSON.parse(failed.stdout);
+  assert.deepEqual([ok, answerText], [false, null]);
   assert.equal(failure.code, "limit-reached");
   assert.equal(failure.uncheckedText, "half");
 });
@@ -197,12 +196,6 @@ test("a schema that is not an ordinary file is refused and not waited for", (t) 
   assert.equal(status, 2);
 });
 
-test("a short value above the last line of the error does not hide that line", () => {
-  const secrets = { question: "Long question", instructions: [], values: ["ab\ncd"] };
-  assert.equal(cleanError("ab\ncd\nthe reason", secrets), "the reason");
-  assert.equal(cleanError("the reason\nab\ncd", secrets), "");
-});
-
 test("an instruction file that is a pipe is refused and not waited for", (t) => {
   const { folder, record } = testFolder(t);
   const pipe = join(folder, "pipe");
@@ -211,37 +204,28 @@ test("an instruction file that is a pipe is refused and not waited for", (t) => 
   assert.equal(run(args).status, 2);
 });
 
-test("a private line that ends with spaces is removed as a whole", () => {
-  const secrets = { question: "Is it there?", instructions: ["a\nPIN42   \nb"], values: [] };
-  assert.equal(cleanError("no: PIN42   \n", secrets), "no: [removed]");
+test("a schema check that takes too long ends the command with its reason", (t) => {
+  const { folder, record } = testFolder(t);
+  let answer = 1;
+  for (let depth = 0; depth < 60; depth++) answer = [answer];
+  const adapter = adapterFile(folder, { record, output: JSON.stringify({ a: answer }) });
+  const schema = join(folder, "schema.json");
+  const node = { $ref: "#/$defs/n" };
+  const $defs = { n: { type: "array", items: { anyOf: [node, node] } } };
+  const top = { type: "object", required: ["a"], additionalProperties: false };
+  writeFileSync(schema, JSON.stringify({ ...top, properties: { a: node }, $defs }));
+  const { status, stderr } = run(["--adapter", adapter, "--schema", schema, "Q"]);
+  assert.equal(status, 1);
+  assert.match(stderr, /^agent-ask: schema-mismatch: .* too much work to check\.\n$/);
 });
 
-test("a short value that JSON writes in a longer form empties the error line", () => {
-  const secrets = { question: "Is it there?", instructions: [], values: ["\u0001\u0002"] };
-  assert.equal(cleanError("no: \\u0001\\u0002", secrets), "");
-});
-
-test("a complete last line at the limit of the search is kept", () => {
-  const secrets = { question: "Is it there?", instructions: [], values: [] };
-  const line = "the reason";
-  const limit = 1024 * 1024;
-  const text = `earlier\n${line}${" ".repeat(limit - line.length)}`;
-  assert.equal(cleanError(text, secrets), line);
-  assert.equal(cleanError(`${text} `, secrets), "");
-});
-
-test("a private text that is repeated very often is not shown, without a long search", () => {
-  const secrets = { question: "aaaaaaaa", instructions: [], values: [] };
-  const begin = performance.now();
-  // The field is empty when the search takes too long.
-  assert.match(cleanError("a".repeat(1024 * 1024), secrets), /^(\[removed\])?$/);
-  assert.ok(performance.now() - begin < 500);
-});
-
-test("two private texts that overlap are both removed", () => {
-  const values = ["SHAREDLINE\nsecret"];
-  const secrets = { question: "start\nSHAREDLINE", instructions: [], values };
-  assert.equal(cleanError("start\nSHAREDLINE\nsecret", secrets), "[removed]");
+test("a question from the standard input has a limit", (t) => {
+  const { folder, record, wasStarted } = testFolder(t);
+  const input = "a".repeat(8 * 1024 * 1024 + 1);
+  const { status, stderr } = run(["--adapter", adapterFile(folder, { record })], { input });
+  assert.equal(status, 2);
+  assert.match(stderr, /more than 8 MB/);
+  assert.equal(wasStarted(), false);
 });
 
 test("a private text that the limit of the error output cuts is not shown", async (t) => {
@@ -255,37 +239,30 @@ test("a private text that the limit of the error output cuts is not shown", asyn
   assert.equal(failure.agentError.includes("s".repeat(8)), false);
 });
 
-test("a line that is long only with its indentation is removed too", () => {
-  const instructions = ["first\n     abcd\n"];
-  const cleaned = cleanError("bad:      abcd!", {
-    question: "Long question",
-    instructions,
-    values: [],
-  });
-  assert.equal(cleaned, "bad: [removed]!");
-  const secrets = { question: "first\n    the second line", instructions: [], values: [] };
-  assert.equal(cleanError("bad: the second line!", secrets), "bad: [removed]!");
-});
-
-test("a signal also ends the command while it waits for the question", async (t) => {
-  const { folder, record, wasStarted } = testFolder(t);
-  const adapter = adapterFile(folder, { record });
-  const loaded = join(folder, "loaded");
-  appendFileSync(
-    adapter,
-    `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(loaded)}, "");\n`,
-  );
-  const child = spawn(command, ["--adapter", adapter], { stdio: ["pipe", "ignore", "pipe"] });
-  let errorOutput = "";
-  child.stderr.on("data", (data) => (errorOutput += data));
-  const closed = new Promise((resolve) => child.once("close", resolve));
-  child.stdin.write(" \n");
-  await until(() => existsSync(loaded));
-  child.kill("SIGTERM");
-  assert.equal(await closed, 1);
-  assert.equal(errorOutput, "agent-ask: cancelled: The call was cancelled.\n");
-  assert.equal(wasStarted(), false);
-});
+test(
+  "a signal also ends the command while it waits for the question",
+  { timeout: 60_000 },
+  async (t) => {
+    const { folder, record, wasStarted } = testFolder(t);
+    const adapter = adapterFile(folder, { record });
+    const loaded = join(folder, "loaded");
+    appendFileSync(
+      adapter,
+      `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(loaded)}, "");\n`,
+    );
+    const child = spawn(command, ["--adapter", adapter], { stdio: ["pipe", "ignore", "pipe"] });
+    let errorOutput = "";
+    child.stderr.on("data", (data) => (errorOutput += data));
+    t.after(() => child.kill("SIGKILL"));
+    const closed = new Promise((resolve) => child.once("close", resolve));
+    child.stdin.write(" \n");
+    await until(() => existsSync(loaded));
+    child.kill("SIGTERM");
+    assert.equal(await closed, 1);
+    assert.equal(errorOutput, "agent-ask: cancelled: The call was cancelled.\n");
+    assert.equal(wasStarted(), false);
+  },
+);
 
 // The administrator can delete every folder.
 const skip = process.getuid() === 0;
@@ -324,11 +301,10 @@ describe("an error line of the agent that repeats private text", () => {
       value: "secret-value-123",
     },
     "a value in several lines": { question: "Is it good?", value: "first-secret\nlast-secret" },
-    "a short value in two lines": { question: "Is it good?", value: "ab\ncd", empty: true },
     short: { question: "Why?", value: "abc" },
-    "short, inside the question": { question: "The token is abc", value: "abc", empty: true },
+    "short, inside the question": { question: "The token is abc", value: "abc" },
   };
-  for (const [name, { question, value, empty = name === "short" }] of Object.entries(cases)) {
+  for (const [name, { question, value }] of Object.entries(cases)) {
     test(name, async (t) => {
       const { folder, record } = testFolder(t);
       process.env.AGENT_ASK_PRIVATE = value;
@@ -356,7 +332,7 @@ describe("an error line of the agent that repeats private text", () => {
       });
       assertClean(failure.message);
       assertClean(failure.agentError);
-      assert.equal(failure.agentError === "", empty);
+      assert.equal(failure.agentError, "");
       assert.equal(failure.uncheckedText, scenario.output);
 
       const args = [

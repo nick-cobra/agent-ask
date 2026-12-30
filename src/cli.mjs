@@ -4,6 +4,7 @@ import { addAbortSignal } from "node:stream";
 import { parseArgs } from "node:util";
 import { WrongUse } from "./adapter.mjs";
 import { readTextFile } from "./file.mjs";
+import { MAX_QUESTION_BYTES } from "./ask.mjs";
 import { ask, version } from "./index.mjs";
 
 const HELP = `agent-ask: ask an AI coding agent for an opinion, without letting it change anything.
@@ -44,13 +45,16 @@ const OPTIONS = {
 };
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
 
-/** Reads to the end, or until the signal aborts. */
+/** Reads to the end, until the signal aborts, or until it is too long for a question. */
 async function readInput(stream, signal) {
   let text = "";
   stream.setEncoding("utf8");
   addAbortSignal(signal, stream);
   try {
-    for await (const chunk of stream) text += chunk;
+    for await (const chunk of stream) {
+      text += chunk;
+      if (text.length > MAX_QUESTION_BYTES) break;
+    }
   } catch (error) {
     if (!signal.aborted) throw error;
     // The call then ends as cancelled, before it uses the question.

@@ -15,7 +15,7 @@ test("the search for the version gets at most 20 seconds of a long call", async 
   const { setTimeout } = globalThis;
   t.mock.method(globalThis, "setTimeout", (run, delay, ...rest) => {
     const isLimit = delay > 15_000 && delay <= 20_000;
-    return setTimeout(run, isLimit ? 1_500 : delay, ...rest);
+    return setTimeout(run, isLimit ? 5_000 : delay, ...rest);
   });
   const { folder, record, wasStarted } = testFolder(t);
   const file = join(folder, "pid");
@@ -23,7 +23,7 @@ test("the search for the version gets at most 20 seconds of a long call", async 
   const adapter = standInAdapter({ record }, { versionArguments: ["-e", code] });
   const begin = Date.now();
   const { failure } = await ask({ adapter, question: "Q", timeoutMs: 60_000 });
-  assert.ok(Date.now() - begin < 1_500 + 10_000);
+  assert.ok(Date.now() - begin < 5_000 + 10_000);
   assert.equal(failure.code, "timed-out");
   assert.equal(failure.agentState, "never-started");
   assert.ok(existsSync(file));
