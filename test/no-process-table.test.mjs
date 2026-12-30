@@ -159,6 +159,14 @@ test("a member that has ended but is still in the table does not hold the call",
   assert.deepEqual([signals, remaining], [[], []]);
 });
 
+test("a program whose first thread has ended is still running", async (t) => {
+  const { signals, remaining } = await runWithTable(t, {
+    during: (pid) => row(pid, 1, pid) + row(999_999, pid, 999_999),
+    later: (pid, looks) => (looks === 0 ? row(999_999, 1, 999_999, { state: "Zl" }) : ""),
+  });
+  assert.deepEqual([signals, remaining], [[[999_999, "SIGTERM"]], []]);
+});
+
 test("a look that began before the end of the agent still counts", async (t) => {
   const { signals, remaining } = await runWithTable(t, {
     // Only this look sees that the child belongs to the agent, and it comes late.

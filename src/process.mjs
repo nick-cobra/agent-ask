@@ -66,7 +66,9 @@ function processTable() {
           if (!match) return [];
           const [pid, parent, group] = match.slice(1, 4).map(Number);
           const start = Date.parse(`${match[5]} UTC`);
-          return [{ pid, parent, group, hasEnded: match[4].startsWith("Z"), start }];
+          // On Linux, "Zl" is a program whose first thread has ended, but not the others.
+          const hasEnded = /^Z[^l]*$/.test(match[4]);
+          return [{ pid, parent, group, hasEnded, start }];
         });
         // Linux calculates start times from its clock. A correction of the clock moves
         // them all, but not their distance to the start of this process.

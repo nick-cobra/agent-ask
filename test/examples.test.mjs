@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { ask } from "../src/index.mjs";
 import { httpAgent } from "../examples/http-agent.mjs";
 import parrot from "../examples/local-agent.mjs";
-import { testFolder } from "../test-support/stand-in.mjs";
+import { testFolder, until } from "../test-support/stand-in.mjs";
 
 /** Counts every program that this test process starts. */
 function countPrograms(t) {
@@ -53,17 +53,20 @@ else console.log(JSON.stringify({ answer: readFileSync(0, "utf8").trim().split("
 test("the example over HTTP works and starts no program", async (t) => {
   const programs = countPrograms(t);
   const received = [];
+  const open = new Set();
   const server = createServer((request, response) => {
+    open.add(response);
+    response.on("close", () => open.delete(response));
     let body = "";
     request.on("data", (data) => (body += data));
     request.on("end", () => {
       const { question, model } = JSON.parse(body);
       received.push(question);
       if (model === "slow") return;
-      if (model === "limited") response.writeHead(429).end();
-      else if (model === "long")
-        response.end(`{"answer":"a","log":"${"x".repeat(65 * 1024 * 1024)}"}`);
-      else response.end(JSON.stringify({ answer: "From the server", model: "m-1" }));
+      // Neither of these two ends by itself.
+      if (model === "limited") return response.writeHead(429).write("Too many");
+      if (model === "long") return response.write("x".repeat(9 * 1024 * 1024));
+      response.setHeader("x-model", "m-1").end("From the server");
     });
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -78,8 +81,10 @@ test("the example over HTTP works and starts no program", async (t) => {
   const limited = await ask({ adapter, question: "Q", model: "limited" });
   assert.equal(limited.failure.code, "limit-reached");
   const long = await ask({ adapter, question: "Q", model: "long" });
-  assert.equal(long.failure?.code, "other");
-  assert.match(long.failure.agentError, /longer than 64 MB/);
+  assert.equal(long.failure.code, "answer-too-large");
+  assert.equal(long.failure.uncheckedText.length, 8 * 1024 * 1024);
+  // The adapter has closed the responses that did not end.
+  await until(() => open.size === 0);
   const slow = await ask({ adapter, question: "Q", model: "slow", timeoutMs: 200 });
   assert.equal(slow.failure.code, "timed-out");
   assert.equal(slow.failure.agentState, "stopped");

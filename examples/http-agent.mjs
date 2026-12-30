@@ -1,18 +1,21 @@
 // An adapter for an agent that is reached over HTTP. No program is started, so
 // there is nothing to limit: the agent sees only what is in the request.
+//
+// The service of this example gets the question as JSON. It answers with plain
+// text and names its model in the header "x-model".
 
-const LIMIT_BYTES = 64 * 1024 * 1024;
+// The library refuses a longer answer, so there is no reason to read more of it.
+const LONGEST_ANSWER = 8 * 1024 * 1024;
 
-/** The library cannot see the response, so the adapter keeps the limit of 64 MB. */
-async function readJson(response) {
-  const parts = [];
-  let size = 0;
-  for await (const part of response.body) {
-    size += part.length;
-    if (size > LIMIT_BYTES) return null;
-    parts.push(part);
+async function readText(response) {
+  const decoder = new TextDecoder();
+  let text = "";
+  // Leaving the loop early also ends the response.
+  for await (const part of response.body ?? []) {
+    text += decoder.decode(part, { stream: true });
+    if (text.length > LONGEST_ANSWER) break;
   }
-  return JSON.parse(Buffer.concat(parts).toString("utf8"));
+  return text;
 }
 
 export function httpAgent({ url, fetch = globalThis.fetch }) {
@@ -33,12 +36,12 @@ export function httpAgent({ url, fetch = globalThis.fetch }) {
         body: JSON.stringify({ question: call.question, model: call.model }),
         signal,
       });
-      if (response.status === 401) return { error: { code: "signed-out", text: "HTTP 401" } };
-      if (response.status === 429) return { error: { code: "limit-reached", text: "HTTP 429" } };
-      if (!response.ok) return { error: { text: `HTTP ${response.status}` } };
-      const result = await readJson(response);
-      if (!result) return { error: { text: "The response is longer than 64 MB." } };
-      return { text: result.answer, model: result.model };
+      if (response.ok) {
+        return { text: await readText(response), model: response.headers.get("x-model") };
+      }
+      await response.body?.cancel();
+      const codes = { 401: "signed-out", 429: "limit-reached" };
+      return { error: { code: codes[response.status], text: `HTTP ${response.status}` } };
     },
   };
 }

@@ -536,7 +536,7 @@ async function askProgram({ program }, call, { environment, deadline, signal, on
 /** What was thrown can be anything, also something that has no text. */
 function textOf(error) {
   try {
-    return String(error?.message ?? error);
+    return String(error?.message ?? error ?? "");
   } catch {
     return "";
   }

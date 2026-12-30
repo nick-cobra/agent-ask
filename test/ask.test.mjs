@@ -583,7 +583,7 @@ test("a private text that looks like a missing value is removed after a failure"
     error: { text: "no" },
   });
   const adapter = standInAdapter({ record }, { read });
-  const result = await ask({ adapter, question: "not reported" });
+  const result = await ask({ adapter, question: "not reported", keep: true });
   assert.equal(result.ok, false);
   assert.deepEqual([result.usage, result.conversation], [null, null]);
 });
@@ -708,6 +708,7 @@ test("an error that has no text is still a failure of the request", async () => 
     const adapter = { name: "a", supports, request: () => Promise.reject(error) };
     const { failure } = await ask({ adapter, question: "Q" });
     assert.deepEqual([failure.code, failure.agentState], ["other", "ended"]);
+    assert.equal(failure.agentError, "");
   }
 });
 
