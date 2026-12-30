@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { addAbortSignal } from "node:stream";
 import { parseArgs } from "node:util";
 import { WrongUse } from "./adapter.mjs";
 import { ask, version } from "./index.mjs";
@@ -43,10 +44,18 @@ const OPTIONS = {
 };
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
 
-async function readInput(stream) {
+/** Reads to the end, or until the signal aborts. */
+async function readInput(stream, signal) {
   let text = "";
   stream.setEncoding("utf8");
-  for await (const chunk of stream) text += chunk;
+  addAbortSignal(signal, stream);
+  try {
+    for await (const chunk of stream) text += chunk;
+  } catch (error) {
+    if (!signal.aborted) throw error;
+    // The call then ends as cancelled, before it uses the question.
+    return text || "(cancelled)";
+  }
   return text;
 }
 
@@ -73,7 +82,7 @@ async function loadAdapter(file) {
   }
 }
 
-async function readCall(values, positionals, stdin) {
+async function readCall(values, positionals, { stdin, signal }) {
   if (positionals.length > 1) throw new WrongUse("put the question in quotes");
   const seconds = values.timeout === undefined ? undefined : Number(values.timeout);
   if (seconds !== undefined && !(seconds > 0))
@@ -83,7 +92,7 @@ async function readCall(values, positionals, stdin) {
   if (positionals.length === 0 && stdin.isTTY) throw new WrongUse("the question is missing");
   return {
     adapter,
-    question: positionals[0] ?? (await readInput(stdin)),
+    question: positionals[0] ?? (await readInput(stdin, signal)),
     folders: values.folder,
     images: values.image,
     instructions: values.instructions,
@@ -94,12 +103,17 @@ async function readCall(values, positionals, stdin) {
     keep: values.keep,
     conversation: values.conversation,
     passEnv: values["pass-env"],
+    signal,
   };
 }
 
-function printFailure({ failure, remainingProcesses }) {
-  console.error(`agent-ask: ${failure.code}: ${failure.message}`);
-  if (failure.agentError) console.error(`The agent said: ${failure.agentError}`);
+function printFailure({ code, message, agentError }) {
+  console.error(`agent-ask: ${code}: ${message}`);
+  if (agentError) console.error(`The agent said: ${agentError}`);
+}
+
+function printRemains({ remainingProcesses, remainingFolder }) {
+  if (remainingFolder) console.error(`This folder could not be deleted: ${remainingFolder}`);
   if (remainingProcesses.length > 0) {
     console.error(`These processes could not be ended: ${remainingProcesses.join(", ")}`);
   }
@@ -129,8 +143,8 @@ export async function main(args) {
       process.stdout.write(HELP);
       return 0;
     }
-    const call = await readCall(values, positionals, process.stdin);
-    const result = await ask({ ...call, signal: control.signal });
+    const { signal } = control;
+    const result = await ask(await readCall(values, positionals, { stdin: process.stdin, signal }));
     if (values.json) console.log(JSON.stringify(result, null, 2));
     else if (result.ok) {
       console.log(
@@ -138,7 +152,8 @@ export async function main(args) {
       );
       if (result.conversation) console.error(`Conversation: ${result.conversation}`);
     }
-    if (!result.ok && !values.json) printFailure(result);
+    if (!result.ok && !values.json) printFailure(result.failure);
+    printRemains(result);
     return result.ok ? 0 : 1;
   } catch (error) {
     if (!(error instanceof WrongUse)) throw error;

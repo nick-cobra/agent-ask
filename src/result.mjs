@@ -34,27 +34,28 @@ export function failure(code, { detail, agentState = "never-started", ...rest } 
 const LONG_ENOUGH = 8;
 const MAX_ERROR_LENGTH = 500;
 
+// An agent often prints its input as JSON, where some characters look different.
+const formsOf = (text) => [text, JSON.stringify(text).slice(1, -1)];
+
 /**
  * Removes the question, passed values and longer lines of the question and the
  * instructions from the last line of an agent's error text.
  */
 export function cleanError(text, { question, instructions, values }) {
   const lines = String(text ?? "").split(/\r?\n/);
-  let line = lines.findLast((item) => item.trim() !== "")?.trim() ?? "";
-  const whole = [question.trim(), ...values.map((value) => value.trim())].filter(Boolean);
+  let line = lines.findLast((item) => item.trim() !== "") ?? "";
+  const whole = [question, ...values].flatMap((item) => [item, item.trim()]).filter(Boolean);
+  // Checked before anything is replaced, because a short text can be part of a longer one.
+  const short = whole.filter((item) => item.length < LONG_ENOUGH);
+  if (short.flatMap(formsOf).some((form) => line.includes(form))) return "";
+
   const parts = [question, ...instructions]
     .flatMap((item) => item.split(/\r?\n/))
-    .map((item) => item.trim())
-    .filter((item) => item.length >= LONG_ENOUGH);
+    .flatMap((item) => [item, item.trim()]);
+  const long = [...whole, ...parts].filter((item) => item.length >= LONG_ENOUGH).flatMap(formsOf);
   // Longest first, so a part never destroys a longer text that contains it.
-  const secrets = [...new Set([...whole, ...parts])].sort((a, b) => b.length - a.length);
-  for (const secret of secrets) {
-    // An agent often prints its input as JSON, where some characters look different.
-    for (const form of new Set([secret, JSON.stringify(secret).slice(1, -1)])) {
-      if (!line.includes(form)) continue;
-      if (secret.length < LONG_ENOUGH) return "";
-      line = line.replaceAll(form, "[removed]");
-    }
+  for (const form of [...new Set(long)].sort((a, b) => b.length - a.length)) {
+    line = line.replaceAll(form, "[removed]");
   }
-  return line.slice(0, MAX_ERROR_LENGTH);
+  return line.trim().slice(0, MAX_ERROR_LENGTH);
 }

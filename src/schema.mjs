@@ -29,10 +29,22 @@ const REFERENCE = /^#\/\$defs\/([A-Za-z0-9_.-]+)$/;
 const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 const has = (object, key) => Object.hasOwn(object, key);
 
+/** A value can be nested more deeply than the checks can follow. */
+function withinStack(check) {
+  try {
+    return check();
+  } catch (error) {
+    if (error instanceof RangeError) return "#: nested too deeply";
+    throw error;
+  }
+}
+
 /** Returns what is wrong with the schema and where, or null. */
 export function checkSchema(schema) {
   if (!isObject(schema)) return "the schema is not a JSON object";
-  if (schema.type !== "object") return 'the top level must have "type": "object"';
+  if ([schema.type].flat().join() !== "object") {
+    return 'the top level must have "type": "object"';
+  }
   const definitions = has(schema, "$defs") ? schema.$defs : {};
   if (!isObject(definitions)) return "$defs must be an object";
 
@@ -87,7 +99,8 @@ export function checkSchema(schema) {
       }
       if (!isObject(node.properties)) return `${place}: "properties" is missing`;
       const names = Object.keys(node.properties);
-      const required = Array.isArray(node.required) ? node.required : [];
+      const required = node.required ?? [];
+      if (!Array.isArray(required)) return `${place}: "required" must be a list`;
       const optional = names.find((name) => !required.includes(name));
       if (optional !== undefined) {
         return `${place}: "${optional}" must be in "required"; use null for a value that can be absent`;
@@ -120,10 +133,10 @@ export function checkSchema(schema) {
     return null;
   };
 
-  const problem = visit(schema, "#");
+  const problem = withinStack(() => visit(schema, "#"));
   if (problem) return problem;
   for (const [name, definition] of Object.entries(definitions)) {
-    const inner = visit(definition, `#/$defs/${name}`);
+    const inner = withinStack(() => visit(definition, `#/$defs/${name}`));
     if (inner) return inner;
   }
   for (const name of Object.keys(definitions)) {
@@ -208,7 +221,7 @@ export function checkValue(schema, value) {
       }
     }
     if (type === "object" && has(node, "properties")) {
-      const missing = node.required.find((name) => !has(item, name));
+      const missing = (node.required ?? []).find((name) => !has(item, name));
       if (missing !== undefined) return `${place}: "${missing}" is missing`;
       if (Object.keys(item).some((name) => !has(node.properties, name))) {
         return `${place}: has a property that the schema does not know`;
@@ -223,5 +236,5 @@ export function checkValue(schema, value) {
     }
     return null;
   };
-  return visit(schema, value, "#");
+  return withinStack(() => visit(schema, value, "#"));
 }

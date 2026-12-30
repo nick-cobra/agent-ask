@@ -2,8 +2,8 @@ import { mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkAdapter, WrongUse } from "./adapter.mjs";
-import { runProgram } from "./process.mjs";
-import { cleanError, failure } from "./result.mjs";
+import { findProgram, runProgram } from "./process.mjs";
+import { cleanError, failure, failureCodes } from "./result.mjs";
 import { checkSchema, checkValue } from "./schema.mjs";
 
 const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
@@ -143,13 +143,17 @@ function childEnvironment(passEnv) {
   );
 }
 
-/** Returns the version, or a code when the agent must not be started. */
-async function findVersion(program, { environment, cwd, signal, timeoutMs }) {
+/** Finds the program and its version, or says why the agent must not be started. */
+async function findAgent(program, { environment, cwd, signal, timeoutMs }) {
+  const refused = (code, more) => ({ code, remaining: [], ...more });
   if (!program.systems.includes(process.platform)) {
-    return { code: "version-not-supported", detail: `System: ${process.platform}.` };
+    return refused("version-not-supported", { detail: `System: ${process.platform}.` });
   }
+  // One absolute path for both starts, so the checked program is the one that is asked.
+  const command = await findProgram(program.command, environment.PATH);
+  if (!command) return refused("not-installed");
   const run = await runProgram({
-    command: program.command,
+    command,
     args: program.versionArguments,
     cwd,
     env: environment,
@@ -159,16 +163,36 @@ async function findVersion(program, { environment, cwd, signal, timeoutMs }) {
     outputLimit: MAX_VERSION_BYTES,
   });
   const { remaining } = run;
-  if (!run.started) return { code: run.code, remaining };
+  if (!run.started) return refused(run.code);
   if (run.stopped === "cancelled" || run.stopped === "timed-out") {
-    return { code: run.stopped, remaining };
+    return refused(run.stopped, { remaining });
   }
   const version = run.exitCode === 0 ? program.readVersion(run.stdout) : null;
-  if (!version || !program.isSafeVersion(version)) {
-    const detail = version ? `Version: ${version}.` : "Its version could not be read.";
-    return { code: "version-not-supported", version, detail, remaining };
+  if (!version) {
+    return refused("version-not-supported", { detail: "It could not be read.", remaining });
   }
-  return { version, remaining };
+  if (!program.isSafeVersion(version)) {
+    return refused("version-not-supported", { version, remaining });
+  }
+  return { command, version, remaining };
+}
+
+/** Accepts only what the contract allows, because this comes from outside the library. */
+function checkOutcome(outcome) {
+  const text = (value) => (typeof value === "string" ? value : undefined);
+  const { usage, error } = outcome ?? {};
+  const checked = {
+    text: text(outcome?.text) ?? "",
+    model: text(outcome?.model),
+    conversation: text(outcome?.conversation),
+    usage,
+  };
+  const malformed = outcome?.text !== undefined && text(outcome.text) === undefined;
+  if (error || malformed) {
+    const code = failureCodes.includes(error?.code) ? error.code : "other";
+    checked.error = { code, text: text(error?.text) ?? "" };
+  }
+  return checked;
 }
 
 async function readOutcome(program, run, call) {
@@ -176,10 +200,10 @@ async function readOutcome(program, run, call) {
   try {
     const outcome = await program.read({ ...run, call });
     // A failed program never gives an answer, also when its adapter missed the failure.
-    return run.exitCode === 0 ? outcome : { error, ...outcome };
+    return checkOutcome(run.exitCode === 0 ? outcome : { error, ...outcome });
   } catch {
     // An agent that fails or is stopped can leave output that its adapter cannot read.
-    return { text: run.stdout, error };
+    return checkOutcome({ text: run.stdout, error });
   }
 }
 
@@ -271,7 +295,7 @@ export async function ask(input) {
   result.answeredModel = outcome.model ?? "not reported";
   result.usage = outcome.usage ?? null;
   if (options.keep) {
-    result.conversation = outcome.conversation ?? options.conversation ?? null;
+    result.conversation = outcome.conversation ?? options.conversation ?? run.conversation ?? null;
     result.turnStored = "unknown";
   }
   const { text, cut } = limitText(outcome.text ?? "");
@@ -291,7 +315,7 @@ export async function ask(input) {
 /** Decides whether the text of an agent is an answer. */
 function judge({ code, outcome }, { text, cut, options }) {
   if (code) return { code };
-  if (outcome.error) return { code: outcome.error.code ?? "other" };
+  if (outcome.error) return { code: outcome.error.code };
   if (options.model && outcome.model && !sameModel(options.adapter, options.model, outcome.model)) {
     return { code: "model-not-available", detail: "The agent reports another model." };
   }
@@ -328,7 +352,7 @@ async function deleteFolder(folder) {
 
 async function askProgram({ program }, call, { environment, deadline, signal, onStart }) {
   const neverStarted = (code, more) => ({ agentState: "never-started", code, ...more });
-  const found = await findVersion(program, {
+  const found = await findAgent(program, {
     environment,
     cwd: call.privateFolder,
     signal,
@@ -345,7 +369,7 @@ async function askProgram({ program }, call, { environment, deadline, signal, on
   const timeoutMs = deadline - Date.now();
   if (timeoutMs <= 0) return neverStarted("timed-out", { version });
   const run = await runProgram({
-    command: program.command,
+    command: found.command,
     args: prepared.args,
     cwd: prepared.cwd ?? call.privateFolder,
     env: { ...environment, ...prepared.env },
@@ -362,11 +386,14 @@ async function askProgram({ program }, call, { environment, deadline, signal, on
     remaining,
     agentState: run.stopped ? "stopped" : "ended",
     code: run.stopped,
+    conversation: prepared.conversation,
     outcome: await readOutcome(program, run, call),
   };
 }
 
 async function askRemote(adapter, call, { deadline, signal, onStart }) {
+  // The signal can have aborted before anything listened to it.
+  if (signal?.aborted) return { agentState: "never-started", code: "cancelled" };
   const control = new AbortController();
   let code = null;
   const stopped = new Promise((resolve) => {
@@ -384,7 +411,7 @@ async function askRemote(adapter, call, { deadline, signal, onStart }) {
     const answer = (async () => adapter.request(call, control.signal))().catch((error) => ({
       error: { text: String(error?.message ?? error) },
     }));
-    const outcome = await Promise.race([answer, stopped]);
+    const outcome = checkOutcome(await Promise.race([answer, stopped]));
     return { agentState: code ? "stopped" : "ended", code, outcome };
   } finally {
     clearTimeout(timer);

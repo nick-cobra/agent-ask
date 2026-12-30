@@ -46,12 +46,27 @@ const good = {
   tree: { name: "a", children: [{ name: "b", children: [] }] },
 };
 
-test("a schema with every accepted keyword is accepted, and a fitting value too", () => {
-  assert.equal(checkSchema(complete), null);
-  assert.equal(checkValue(complete, good), null);
+const askFor = (t, answer) => {
+  const { record } = testFolder(t);
+  const adapter = standInAdapter({ record, output: JSON.stringify(answer) });
+  return ask({ adapter, question: "Q", schema: complete });
+};
+
+test("a schema with every accepted keyword is accepted, and a fitting value too", async (t) => {
+  assert.deepEqual((await askFor(t, good)).answer, good);
 });
 
-describe("each keyword that limits a value refuses a wrong one", () => {
+test("a type can be a list also at the top level", () => {
+  assert.equal(checkSchema({ ...complete, type: ["object"] }), null);
+});
+
+test("an answer that is nested too deeply is refused", () => {
+  let tree = { name: "a", children: [] };
+  for (let depth = 0; depth < 50_000; depth++) tree = { name: "a", children: [tree] };
+  assert.match(checkValue(complete, { ...good, tree }), /too deeply/);
+});
+
+describe("each keyword that limits a value refuses a wrong one", { concurrency: 4 }, () => {
   const wrong = {
     type: { count: "3" },
     "type, whole numbers": { count: 3.5 },
@@ -71,11 +86,17 @@ describe("each keyword that limits a value refuses a wrong one", () => {
     "$ref, inside": { tree: { name: "a", children: [{ name: 1, children: [] }] } },
   };
   for (const [name, change] of Object.entries(wrong)) {
-    test(name, () => assert.match(checkValue(complete, { ...good, ...change }), /^#/));
+    test(name, async (t) => {
+      const { failure } = await askFor(t, { ...good, ...change });
+      assert.equal(failure.code, "schema-mismatch");
+      assert.match(failure.message, / #/);
+    });
   }
-  test("required", () => {
+  test("required", async (t) => {
     const { kind, ...rest } = good;
-    assert.equal(checkValue(complete, rest), '#: "kind" is missing');
+    const { failure } = await askFor(t, rest);
+    assert.equal(failure.code, "schema-mismatch");
+    assert.match(failure.message, /#: "kind" is missing\.$/);
   });
   test("a message never repeats text of the answer", () => {
     const problem = checkValue(complete, { ...good, "invented name": 1 });
@@ -119,6 +140,7 @@ describe("a schema outside the accepted part is refused with its place", () => {
     "a wrong pattern": [object({ a: { type: "string", pattern: "(" } }), /"pattern"/],
     "a list without items": [object({ a: { type: "array" } }), /"items" is missing/],
     "a wrong limit": [object({ a: { type: "string", maxLength: -1 } }), /"maxLength"/],
+    "a wrong required": [object({}, { required: "a" }), /"required" must be a list/],
     "no schema": [null, /not a JSON object/],
   };
   for (const [name, [schema, message]] of Object.entries(cases)) {

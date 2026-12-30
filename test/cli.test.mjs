@@ -1,11 +1,19 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import {
+  appendFileSync,
+  chmodSync,
+  existsSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { ask } from "../src/index.mjs";
-import { standInAdapter, testFolder } from "../test-support/stand-in.mjs";
+import { cleanError } from "../src/result.mjs";
+import { standInAdapter, testFolder, until } from "../test-support/stand-in.mjs";
 
 const command = fileURLToPath(new URL("../bin/agent-ask.mjs", import.meta.url));
 
@@ -146,6 +154,61 @@ describe("a wrong use ends with 2", () => {
   }
 });
 
+test("a line that is long only with its indentation is removed too", () => {
+  const instructions = ["first\n     abcd\n"];
+  const cleaned = cleanError("bad:      abcd!", {
+    question: "Long question",
+    instructions,
+    values: [],
+  });
+  assert.equal(cleaned, "bad: [removed]!");
+});
+
+test("a signal also ends the command while it waits for the question", async (t) => {
+  const { folder, record, starts } = testFolder(t);
+  const adapter = adapterFile(folder, { record });
+  const loaded = join(folder, "loaded");
+  appendFileSync(
+    adapter,
+    `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(loaded)}, "");\n`,
+  );
+  const child = spawn(command, ["--adapter", adapter], { stdio: ["pipe", "ignore", "pipe"] });
+  let errorOutput = "";
+  child.stderr.on("data", (data) => (errorOutput += data));
+  const closed = new Promise((resolve) => child.once("close", resolve));
+  await until(() => existsSync(loaded));
+  child.kill("SIGTERM");
+  assert.equal(await closed, 1);
+  assert.equal(errorOutput, "agent-ask: cancelled: The call was cancelled.\n");
+  assert.deepEqual(starts(), []);
+});
+
+test("a folder that could not be deleted is named, also with --json", (t) => {
+  const { folder, record } = testFolder(t);
+  const adapter = adapterFile(folder, { record, output: "Yes." });
+  writeFileSync(
+    adapter,
+    `${readFileSync(adapter, "utf8").replace("export default", "const adapter =")}
+import { mkdirSync, writeFileSync } from "node:fs";
+const { prepare } = adapter.program;
+adapter.program.prepare = (call) => {
+  mkdirSync(call.privateFolder + "/locked");
+  writeFileSync(call.privateFolder + "/locked/file", "");
+  chmodSync(call.privateFolder + "/locked", 0o500);
+  return prepare(call);
+};
+import { chmodSync } from "node:fs";
+export default adapter;\n`,
+  );
+  for (const more of [[], ["--json"]]) {
+    const { status, stderr } = run(["--adapter", adapter, ...more, "Q"]);
+    assert.equal(status, 0);
+    const [, path] = /^This folder could not be deleted: (.+)\n$/.exec(stderr);
+    chmodSync(join(path, "locked"), 0o700);
+    rmSync(path, { recursive: true });
+  }
+});
+
 describe("an error line of the agent that repeats private text", () => {
   const cases = {
     long: { question: "Is the plan for Tuesday good?", value: "secret-value-123" },
@@ -154,8 +217,9 @@ describe("an error line of the agent that repeats private text", () => {
       value: "secret-value-123",
     },
     short: { question: "Why?", value: "abc" },
+    "short, inside the question": { question: "The token is abc", value: "abc", empty: true },
   };
-  for (const [name, { question, value }] of Object.entries(cases)) {
+  for (const [name, { question, value, empty = name === "short" }] of Object.entries(cases)) {
     test(name, async (t) => {
       const { folder, record } = testFolder(t);
       process.env.AGENT_ASK_PRIVATE = value;
@@ -178,7 +242,7 @@ describe("an error line of the agent that repeats private text", () => {
       });
       assertClean(failure.message);
       assertClean(failure.agentError);
-      assert.equal(failure.agentError === "", name === "short");
+      assert.equal(failure.agentError === "", empty);
       assert.equal(failure.uncheckedText, scenario.output);
 
       const args = ["--adapter", adapterFile(folder, scenario), "--pass-env", "AGENT_ASK_PRIVATE"];

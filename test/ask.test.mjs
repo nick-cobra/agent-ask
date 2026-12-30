@@ -267,6 +267,55 @@ test("a failed program gives no answer, also when its adapter missed the failure
   }
 });
 
+test("the message about a wrong version does not repeat text of the agent", async (t) => {
+  const { record } = testFolder(t);
+  const adapter = standInAdapter({ record, version: "stand-in 2.0.0" });
+  const { agentVersion, failure } = await ask({ adapter, question: "Q" });
+  assert.equal(agentVersion, "2.0.0");
+  assert.equal(failure.message.includes("2.0.0"), false);
+});
+
+test("the last error line is found after a long log", async (t) => {
+  const { record } = testFolder(t);
+  const scenario = { record, errorBytes: 3 * 1024 * 1024, errorOutput: "the reason", exitCode: 1 };
+  const { failure } = await ask({ adapter: standInAdapter(scenario), question: "Q" });
+  assert.equal(failure.agentError, "the reason");
+});
+
+test("a malformed outcome of an adapter is a failure, not an error", async (t) => {
+  const { record } = testFolder(t);
+  for (const outcome of [{ text: 5 }, undefined, { text: "a", error: { code: "new", text: 5 } }]) {
+    const adapter = standInAdapter({ record }, { read: () => outcome });
+    const { failure } = await ask({ adapter, question: "Q", model: "m-1" });
+    assert.equal(failure.code, "other");
+  }
+});
+
+test("a cancellation just before a request over HTTP is not missed", async () => {
+  const { signal } = new AbortController();
+  let checks = 0;
+  Object.defineProperty(signal, "aborted", { get: () => ++checks > 1 });
+  const { supports } = standInAdapter({});
+  const request = () => assert.fail("the question was sent");
+  const { failure } = await ask({
+    adapter: { name: "a", supports, request },
+    question: "Q",
+    signal,
+  });
+  assert.equal(failure.code, "cancelled");
+  assert.equal(failure.agentState, "never-started");
+});
+
+test("an ID that the adapter chose is known after a timeout", async (t) => {
+  const { record } = testFolder(t);
+  const adapter = standInAdapter({ record, hang: true });
+  const { prepare } = adapter.program;
+  adapter.program.prepare = (call) => ({ ...prepare(call), conversation: "chosen" });
+  const result = await ask({ adapter, question: "Q", keep: true, timeoutMs: 1_000 });
+  assert.equal(result.failure.code, "timed-out");
+  assert.equal(result.conversation, "chosen");
+});
+
 test("an adapter can refuse before the start", async (t) => {
   const { record, starts } = testFolder(t);
   const error = { code: "signed-out", text: "Sign in with the program first" };

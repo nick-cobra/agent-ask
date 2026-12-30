@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
@@ -20,13 +27,13 @@ function assertAllEnded({ pid, child }) {
 // first request to end. See the helper.
 describe("the end of the agent and of its escaped child", { concurrency: true }, () => {
   test("after an answer, also while the child holds the output open", async (t) => {
-    const { record, starts } = testFolder(t);
-    const adapter = standInAdapter({ record, escape: "holds-output", output: "yes" });
-    const begin = Date.now();
+    const { folder, record, starts } = testFolder(t);
+    const endFile = join(folder, "end");
+    const adapter = standInAdapter({ record, endFile, escape: "holds-output", output: "yes" });
     const result = await ask({ adapter, question: "Q" });
     assert.equal(result.answer, "yes");
     assert.deepEqual(result.remainingProcesses, []);
-    assert.ok(Date.now() - begin < LIMIT_MS + 2_000);
+    assert.ok(Date.now() - Number(readFileSync(endFile, "utf8")) < LIMIT_MS);
     assertAllEnded(starts()[0]);
   });
 
@@ -85,35 +92,87 @@ describe("the end of the agent and of its escaped child", { concurrency: true },
 });
 
 describe("the search for the version", { concurrency: true }, () => {
-  const hanging = (record) =>
-    standInAdapter({ record }, { versionArguments: ["-e", "setInterval(() => {}, 1000)"] });
+  // Writes its number to a file and never answers.
+  const hanging = (folder, record) => {
+    const file = join(folder, "pid");
+    const code = `fs.writeFileSync(${JSON.stringify(file)}, String(process.pid)); setInterval(() => {}, 1000)`;
+    return {
+      adapter: standInAdapter({ record }, { versionArguments: ["-e", code] }),
+      pid: () => (existsSync(file) ? Number(readFileSync(file, "utf8")) : null),
+    };
+  };
 
   test("ends with the time of the call", async (t) => {
-    const { record, starts } = testFolder(t);
-    const result = await ask({ adapter: hanging(record), question: "Q", timeoutMs: 600 });
+    const { folder, record, starts } = testFolder(t);
+    const { adapter, pid } = hanging(folder, record);
+    const begin = Date.now();
+    const result = await ask({ adapter, question: "Q", timeoutMs: 600 });
+    assert.ok(Date.now() - begin < 600 + LIMIT_MS);
+    assert.equal(isAlive(pid()), false);
     assert.equal(result.failure.code, "timed-out");
     assert.equal(result.failure.agentState, "never-started");
     assert.deepEqual(starts(), []);
   });
 
   test("ends with a cancellation", async (t) => {
-    const { record, starts } = testFolder(t);
-    const signal = AbortSignal.timeout(400);
-    const result = await ask({ adapter: hanging(record), question: "Q", signal });
+    const { folder, record, starts } = testFolder(t);
+    const { adapter, pid } = hanging(folder, record);
+    const control = new AbortController();
+    const pending = ask({ adapter, question: "Q", signal: control.signal });
+    await until(pid);
+    const begin = Date.now();
+    control.abort();
+    const result = await pending;
+    assert.ok(Date.now() - begin < LIMIT_MS);
+    assert.equal(isAlive(pid()), false);
     assert.equal(result.failure.code, "cancelled");
     assert.equal(result.failure.agentState, "never-started");
     assert.deepEqual(starts(), []);
   });
 
   test("does not start with an aborted signal", async (t) => {
-    const { record, starts } = testFolder(t);
-    let searched = false;
-    const adapter = standInAdapter({ record }, { readVersion: () => (searched = true) });
+    const { folder, record, starts } = testFolder(t);
+    const { adapter, pid } = hanging(folder, record);
     const result = await ask({ adapter, question: "Q", signal: AbortSignal.abort() });
     assert.equal(result.failure.code, "cancelled");
-    assert.equal(searched, false);
+    assert.equal(pid(), null);
     assert.deepEqual(starts(), []);
   });
+});
+
+test("an error of the caller in onStart ends the agent before the caller gets it", async (t) => {
+  const { folder, record } = testFolder(t);
+  const startFile = join(folder, "start");
+  const mistake = new Error("a mistake of the caller");
+  const onStart = () => {
+    while (!existsSync(startFile) || readFileSync(startFile, "utf8") === "");
+    throw mistake;
+  };
+  const adapter = standInAdapter({ record, startFile, hang: true });
+  await assert.rejects(ask({ adapter, question: "Q", onStart }), mistake);
+  assert.equal(isAlive(Number(readFileSync(startFile, "utf8"))), false);
+});
+
+test("the program that was checked is the one that is asked", async (t) => {
+  const { folder } = testFolder(t);
+  const [checked, other] = ["checked", "other"].map((name) => {
+    const path = join(folder, name);
+    mkdirSync(path);
+    writeFileSync(join(path, "some-agent"), `#!/bin/sh\necho "${name}"\n`, { mode: 0o755 });
+    return path;
+  });
+  const path = process.env.PATH;
+  process.env.PATH = `${checked}:${path}`;
+  t.after(() => (process.env.PATH = path));
+  const adapter = standInAdapter(
+    {},
+    {
+      command: "some-agent",
+      readVersion: () => "1.0.0",
+      prepare: () => ({ args: [], env: { PATH: `${other}:${path}` } }),
+    },
+  );
+  assert.equal((await ask({ adapter, question: "Q" })).answer, "checked\n");
 });
 
 test("the private folder is gone after an answer and after a failure", async (t) => {

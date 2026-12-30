@@ -1,34 +1,51 @@
 // Starts one local program and guarantees an end for everything it started.
 import { execFile, spawn } from "node:child_process";
+import { constants } from "node:fs";
+import { access, stat } from "node:fs/promises";
+import { delimiter, resolve as resolvePath } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
-const LOOK_EVERY_MS = 500;
+const LOOK_EVERY_MS = 400;
+const LOOK_TIMEOUT_MS = 1_000;
 const FORCE_AFTER_MS = 5_000;
-const GIVE_UP_AFTER_MS = 9_500;
+// With one last look, the end of the output and the deletion of the folder, a
+// call still returns within 10 seconds.
+const GIVE_UP_AFTER_MS = 7_500;
 const POLL_MS = 50;
+const ERROR_OUTPUT_BYTES = 1024 * 1024;
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Every process of this computer: number, parent, group and start time. */
+/** Finds a program as a shell does. Returns its absolute path, or null. */
+export async function findProgram(command, path = "") {
+  const candidates = command.includes("/")
+    ? [resolvePath(command)]
+    : path.split(delimiter).map((folder) => resolvePath(folder, command));
+  for (const candidate of candidates) {
+    try {
+      await access(candidate, constants.X_OK);
+      if ((await stat(candidate)).isFile()) return candidate;
+    } catch {
+      // Not in this folder.
+    }
+  }
+  return null;
+}
+
+/** Every process of this computer: number, parent, group and start time. Null after a failure. */
 function processTable() {
   return new Promise((resolve) => {
     execFile(
       "/bin/ps",
       ["-axo", "pid=,ppid=,pgid=,stat=,lstart="],
-      { env: { LC_ALL: "C" }, maxBuffer: 16 * 1024 * 1024, timeout: 2_000 },
+      { env: { LC_ALL: "C" }, maxBuffer: 16 * 1024 * 1024, timeout: LOOK_TIMEOUT_MS },
       (error, stdout) => {
         if (error) return resolve(null);
         const rows = stdout.split("\n").flatMap((line) => {
           const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.+?)\s*$/.exec(line);
           if (!match || match[4].startsWith("Z")) return [];
-          return [
-            {
-              pid: Number(match[1]),
-              parent: Number(match[2]),
-              group: Number(match[3]),
-              start: match[5],
-            },
-          ];
+          const [pid, parent, group] = match.slice(1, 4).map(Number);
+          return [{ pid, parent, group, start: match[5] }];
         });
         resolve(rows);
       },
@@ -36,12 +53,13 @@ function processTable() {
   });
 }
 
-function exists(pid) {
+function send(pid, name) {
   try {
-    process.kill(pid, 0);
+    process.kill(pid, name);
     return true;
-  } catch (error) {
-    return error.code === "EPERM";
+  } catch {
+    // It has ended, or the system refuses. The next look tells which.
+    return false;
   }
 }
 
@@ -52,20 +70,26 @@ function exists(pid) {
 class Family {
   #known = new Map();
   #living;
+  #looking = null;
 
   constructor(root) {
     this.root = root;
     this.#living = [root];
   }
 
-  /** Looks once and returns the living members. */
-  async look() {
+  /** Looks once and returns the living members. Joins a look that is already running. */
+  look() {
+    this.#looking ??= this.#lookOnce().finally(() => (this.#looking = null));
+    return this.#looking;
+  }
+
+  async #lookOnce() {
     const table = await processTable();
-    if (!table) {
-      // Without the table, the members of the last look count until they end.
-      this.#living = this.#living.filter(exists);
-      return this.#living;
-    }
+    this.#living = table ? this.#findIn(table) : this.#guess();
+    return this.#living;
+  }
+
+  #findIn(table) {
     const living = new Map();
     for (const row of table) {
       if (this.#known.get(row.pid) === row.start) living.set(row.pid, row);
@@ -81,34 +105,35 @@ class Family {
       }
     }
     for (const row of living.values()) this.#known.set(row.pid, row.start);
-    this.#living = [...living.keys()];
-    return this.#living;
+    return [...living.keys()];
   }
-}
 
-function send(pid, name) {
-  try {
-    process.kill(pid, name);
-  } catch {
-    // It has ended, or the system refuses. The next look tells which.
+  /** Without the table: the members of the last look, and the group as a whole. */
+  #guess() {
+    const living = this.#living.filter((pid) => pid !== this.root && send(pid, 0));
+    return send(this.root, 0) || send(-this.root, 0) ? [this.root, ...living] : living;
+  }
+
+  send(pid, name) {
+    send(pid, name);
+    // Also reaches a member of the group that no look has seen.
+    if (pid === this.root) send(-this.root, name);
   }
 }
 
 /** Ends the whole family. Returns the process numbers that are still there. */
 async function endFamily(family) {
   const begin = Date.now();
-  const askedPids = new Set();
+  const asked = new Set();
   let living = [];
   while (Date.now() - begin < GIVE_UP_AFTER_MS) {
     living = await family.look();
     if (living.length === 0) return [];
     const force = Date.now() - begin >= FORCE_AFTER_MS;
     for (const pid of living) {
-      if (force) send(pid, "SIGKILL");
-      else if (!askedPids.has(pid)) {
-        askedPids.add(pid);
-        send(pid, "SIGTERM");
-      }
+      if (force) family.send(pid, "SIGKILL");
+      else if (!asked.has(pid)) family.send(pid, "SIGTERM");
+      asked.add(pid);
     }
     await wait(POLL_MS);
   }
@@ -116,21 +141,27 @@ async function endFamily(family) {
 }
 
 /** Keeps the first `limit` bytes of a stream and says when there were more. */
-function collect(stream, limit, onOverflow) {
+function collectStart(stream, limit, onOverflow) {
   const decoder = new StringDecoder("utf8");
-  const state = { text: "", bytes: 0, cut: false };
+  let bytes = 0;
+  let text = "";
   stream.on("data", (chunk) => {
-    if (state.cut) return;
-    const room = limit - state.bytes;
-    state.bytes += Math.min(chunk.length, room);
-    state.text += decoder.write(chunk.length > room ? chunk.subarray(0, room) : chunk);
-    if (chunk.length > room) {
-      state.cut = true;
-      onOverflow?.();
-    }
+    if (bytes > limit) return;
+    text += decoder.write(chunk.subarray(0, limit - bytes));
+    bytes += chunk.length;
+    if (bytes > limit) onOverflow();
   });
-  stream.on("error", () => {});
-  return state;
+  return () => text;
+}
+
+/** Keeps the last `limit` bytes of a stream, because an error stands at the end. */
+function collectEnd(stream, limit) {
+  let kept = Buffer.alloc(0);
+  stream.on("data", (chunk) => {
+    kept = Buffer.concat([kept, chunk]);
+    if (kept.length > 2 * limit) kept = kept.subarray(-limit);
+  });
+  return () => kept.subarray(-limit).toString("utf8");
 }
 
 /**
@@ -144,16 +175,22 @@ export async function runProgram({
   env,
   input,
   timeoutMs,
-  signal: abort,
+  signal,
   outputLimit,
   onStart,
 }) {
-  if (abort?.aborted) return { started: false, code: "cancelled", remaining: [] };
+  if (signal?.aborted) return { started: false, code: "cancelled", remaining: [] };
   const child = spawn(command, args, { cwd, env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
+  for (const stream of child.stdio) stream.on("error", () => {});
   let stop;
   const stopped = new Promise((resolve) => (stop = resolve));
-  const stdout = collect(child.stdout, outputLimit, () => stop("answer-too-large"));
-  const stderr = collect(child.stderr, 1024 * 1024);
+  const readOutput = collectStart(child.stdout, outputLimit, () => stop("answer-too-large"));
+  const readErrorOutput = collectEnd(child.stderr, ERROR_OUTPUT_BYTES);
+  let end = { exitCode: null, exitSignal: null };
+  const ended = new Promise((resolve) => {
+    child.once("exit", (exitCode, exitSignal) => resolve((end = { exitCode, exitSignal })));
+  });
+  const closed = new Promise((resolve) => child.once("close", resolve));
 
   const problem = await new Promise((resolve) => {
     child.once("spawn", () => resolve(null));
@@ -162,51 +199,43 @@ export async function runProgram({
   if (problem) return { started: false, code: "not-installed", remaining: [] };
 
   const family = new Family(child.pid);
-  const ended = new Promise((resolve) => {
-    child.once("exit", (exitCode, exitSignal) => resolve({ exitCode, exitSignal }));
-  });
-  const closed = new Promise((resolve) => child.once("close", resolve));
+  family.look();
+  const watch = setInterval(() => family.look(), LOOK_EVERY_MS);
   const timer = setTimeout(() => stop("timed-out"), timeoutMs);
-  const onAbort = () => stop("cancelled");
-  abort?.addEventListener("abort", onAbort, { once: true });
-  if (abort?.aborted) onAbort();
-
-  let looking = family.look();
-  const watch = setInterval(() => {
-    looking = looking.then(() => family.look());
-  }, LOOK_EVERY_MS);
-
-  child.stdin.on("error", () => {});
-  if (!abort?.aborted) {
+  const cancel = () => stop("cancelled");
+  signal?.addEventListener("abort", cancel, { once: true });
+  let callerError = null;
+  if (signal?.aborted) cancel();
+  else {
     child.stdin.end(input);
-    onStart?.();
+    try {
+      onStart?.();
+    } catch (error) {
+      // The agent must end before the caller gets its own error back.
+      callerError = { error };
+      cancel();
+    }
   }
 
   // The agent is done when its own program has ended. Its children do not count.
   const stopReason = await Promise.race([ended.then(() => null), stopped]);
   clearTimeout(timer);
   clearInterval(watch);
-  abort?.removeEventListener("abort", onAbort);
+  signal?.removeEventListener("abort", cancel);
 
-  await looking;
   const remaining = await endFamily(family);
   // After the end of the family nothing can write any more. The short limit is
   // for a process that could not be ended and still holds the output open.
   await Promise.race([closed, wait(250)]);
-  child.stdout.destroy();
-  child.stderr.destroy();
+  for (const stream of child.stdio) stream.destroy();
   child.unref();
-  const { exitCode, exitSignal } = await Promise.race([
-    ended,
-    wait(0).then(() => ({ exitCode: null, exitSignal: null })),
-  ]);
+  if (callerError) throw callerError.error;
   return {
     started: true,
     stopped: stopReason,
-    exitCode,
-    exitSignal,
-    stdout: stdout.text,
-    stderr: stderr.text,
+    ...end,
+    stdout: readOutput(),
+    stderr: readErrorOutput(),
     remaining,
   };
 }

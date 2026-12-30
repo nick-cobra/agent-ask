@@ -29,15 +29,15 @@ An adapter has either `program` or `request`.
 
 [examples/local-agent.mjs](../examples/local-agent.mjs) is a complete example. `program` contains:
 
-| Field                    | Meaning                                                                         |
-| ------------------------ | ------------------------------------------------------------------------------- |
-| `command`                | The program to start.                                                           |
-| `systems`                | The values of `process.platform` for which the limits of the agent were tested. |
-| `versionArguments`       | The arguments that make the program print its version.                          |
-| `readVersion(output)`    | Returns the version, or null.                                                   |
-| `isSafeVersion(version)` | Returns true only for a version whose limits were tested.                       |
-| `prepare(call)`          | Returns how to start the agent.                                                 |
-| `read(run)`              | Returns what the agent answered.                                                |
+| Field                    | Meaning                                                                                                   |
+| ------------------------ | --------------------------------------------------------------------------------------------------------- |
+| `command`                | The program to start. The core finds it once and uses the same file for the version and for the question. |
+| `systems`                | The values of `process.platform` for which the limits of the agent were tested.                           |
+| `versionArguments`       | The arguments that make the program print its version.                                                    |
+| `readVersion(output)`    | Returns the version, or null.                                                                             |
+| `isSafeVersion(version)` | Returns true only for a version whose limits were tested.                                                 |
+| `prepare(call)`          | Returns how to start the agent.                                                                           |
+| `read(run)`              | Returns what the agent answered.                                                                          |
 
 `prepare` gets:
 
@@ -50,7 +50,7 @@ An adapter has either `program` or `request`.
 | `conversation`              | The ID of the conversation to continue, or undefined.          |
 | `privateFolder`             | An empty folder for this call. The core deletes it afterwards. |
 
-It returns `args`, and optionally `env` (added to the clean environment), `cwd` (the private folder when missing) and `input` (the question when missing). The function must start the agent so that it can read only `folders` and `images`, and cannot change anything, start other programs with more rights, or use the network. **The core cannot do this for an adapter.**
+It returns `args`, and optionally `env` (added to the clean environment), `cwd` (the private folder when missing), `input` (the question when missing) and `conversation` (an ID that the adapter chose before the start, so that it is known also after a timeout). The function must start the agent so that it can read only `folders` and `images`, and cannot change anything, start other programs with more rights, or use the network. **The core cannot do this for an adapter.**
 
 When the agent cannot be asked, for example because nobody is signed in, `prepare` returns only `error: { code, text }`. The agent is then not started. This `text` becomes part of the message to the caller, so it must be your own words.
 

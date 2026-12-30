@@ -2,13 +2,15 @@
 // Plays an agent. Its first argument is a scenario as JSON. It writes what it
 // received to `record`, one line for each start.
 import { spawn } from "node:child_process";
-import { appendFileSync, readdirSync } from "node:fs";
+import { appendFileSync, readdirSync, writeFileSync } from "node:fs";
 
 const scenario = JSON.parse(process.argv[2]);
 if (process.argv[3] === "--version") {
   console.log(scenario.version ?? "stand-in 1.0.0");
   process.exit(0);
 }
+
+if (scenario.startFile) writeFileSync(scenario.startFile, String(process.pid));
 
 let question = "";
 process.stdin.setEncoding("utf8");
@@ -23,6 +25,9 @@ const record = {
   files: readdirSync("."),
 };
 
+if (scenario.groupChild) {
+  record.child = spawn("/bin/sleep", ["60"], { stdio: "ignore" }).pid;
+}
 if (scenario.escape) {
   // The middle process starts a child in a group of its own and then ends, so
   // the child has lost its parent. The child ignores the first request to end.
@@ -44,6 +49,13 @@ appendFileSync(scenario.record, `${JSON.stringify(record)}\n`);
 
 if (scenario.output !== undefined) process.stdout.write(scenario.output);
 if (scenario.outputBytes) process.stdout.write("a".repeat(scenario.outputBytes));
+if (scenario.errorBytes) process.stderr.write(`${"e".repeat(scenario.errorBytes)}\n`);
 if (scenario.errorOutput) process.stderr.write(scenario.errorOutput);
 if (scenario.hang) setInterval(() => {}, 1000);
-else process.exitCode = scenario.exitCode ?? 0;
+else {
+  process.exitCode = scenario.exitCode ?? 0;
+  process.once("exit", () => {
+    if (scenario.endFile) writeFileSync(scenario.endFile, String(Date.now()));
+  });
+  if (scenario.groupChild) setTimeout(() => process.exit(), 50);
+}
