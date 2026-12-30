@@ -9,9 +9,10 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("..", import.meta.url));
 const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 
-// Starts the command file itself, so its first line and its rights are tested too.
+// Starts the file that package.json names for the command, as an installed package
+// does. This also tests the first line of the file and its rights.
 function run(folder, args, cwd = tmpdir()) {
-  const { status, stdout, stderr } = spawnSync(join(folder, "bin", "agent-ask.mjs"), args, {
+  const { status, stdout, stderr } = spawnSync(join(folder, manifest.bin["agent-ask"]), args, {
     encoding: "utf8",
     cwd,
   });
