@@ -28,6 +28,7 @@ const REFERENCE = /^#\/\$defs\/([^/~%]+)$/;
 // Definitions that branch and refer to each other can multiply the work without an end.
 const MAX_CHECK_MS = 1_000;
 const WORK_BETWEEN_LOOKS = 10_000;
+const MAX_SCHEMA_LENGTH = 1024 * 1024;
 
 const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 const has = (object, key) => Object.hasOwn(object, key);
@@ -40,6 +41,28 @@ function withinStack(check) {
     if (error instanceof RangeError) return "#: nested too deeply";
     throw error;
   }
+}
+
+const wrong = (text) => ({ place: "", text });
+
+// The place is put together only for a problem, because there can be many parts.
+const within = (key, problem) =>
+  problem && { place: `/${key()}${problem.place}`, text: problem.text };
+
+/**
+ * Turns a schema into plain JSON, which the caller cannot change later. Its size
+ * is limited, because the checks take longer for a larger one.
+ */
+export function readSchema(schema) {
+  let text;
+  try {
+    text = JSON.stringify(schema);
+  } catch {
+    // It contains itself, for example.
+  }
+  if (text === undefined) return { problem: "the schema is not a JSON object" };
+  if (text.length > MAX_SCHEMA_LENGTH) return { problem: "the schema is longer than 1 MB" };
+  return { schema: JSON.parse(text) };
 }
 
 /**
@@ -55,19 +78,19 @@ export function checkSchema(schema, show = (name) => name) {
   const definitions = has(schema, "$defs") ? schema.$defs : {};
   if (!isObject(definitions)) return "$defs must be an object";
 
-  const visit = (node, place) => {
-    if (!isObject(node)) return `${place}: a schema must be an object`;
+  const visit = (node) => {
+    if (!isObject(node)) return wrong("a schema must be an object");
     for (const key of Object.keys(node)) {
-      if (!KEYWORDS.has(key)) return `${place}: the keyword "${show(key)}" is not supported`;
+      if (!KEYWORDS.has(key)) return wrong(`the keyword "${show(key)}" is not supported`);
     }
-    if (has(node, "$defs") && node !== schema) return `${place}: $defs is allowed only at the top`;
+    if (has(node, "$defs") && node !== schema) return wrong("$defs is allowed only at the top");
     if (has(node, "$ref")) {
       const name = typeof node.$ref === "string" ? REFERENCE.exec(node.$ref)?.[1] : undefined;
       if (!name)
-        return `${place}: $ref must have the form "#/$defs/NAME", without "/", "~" and "%" in NAME`;
+        return wrong('$ref must have the form "#/$defs/NAME", without "/", "~" and "%" in NAME');
       if (!has(definitions, name))
-        return `${place}: $ref names "${show(name)}", which is not in $defs`;
-      if (Object.keys(node).length > 1) return `${place}: $ref allows no other keyword beside it`;
+        return wrong(`$ref names "${show(name)}", which is not in $defs`);
+      if (Object.keys(node).length > 1) return wrong("$ref allows no other keyword beside it");
       return null;
     }
 
@@ -77,91 +100,87 @@ export function checkSchema(schema, show = (name) => name) {
       has(node, "type") &&
       (types.length === 0 || isRepeated(types) || types.some((type) => !TYPES.includes(type)))
     ) {
-      return `${place}: "type" has an unknown or repeated value`;
+      return wrong('"type" has an unknown or repeated value');
     }
     for (const key of COUNTS) {
       if (has(node, key) && !(Number.isSafeInteger(node[key]) && node[key] >= 0)) {
-        return `${place}: "${key}" must be a whole number from 0`;
+        return wrong(`"${key}" must be a whole number from 0`);
       }
     }
     for (const key of ["minimum", "maximum"]) {
-      if (has(node, key) && !Number.isFinite(node[key]))
-        return `${place}: "${key}" must be a number`;
+      if (has(node, key) && !Number.isFinite(node[key])) return wrong(`"${key}" must be a number`);
     }
     if (has(node, "enum") && !(Array.isArray(node.enum) && node.enum.length > 0)) {
-      return `${place}: "enum" must be a list with at least one value`;
+      return wrong('"enum" must be a list with at least one value');
     }
     for (const key of ["pattern", "title", "description"]) {
-      if (has(node, key) && typeof node[key] !== "string")
-        return `${place}: "${key}" must be a text`;
+      if (has(node, key) && typeof node[key] !== "string") return wrong(`"${key}" must be a text`);
     }
     if (has(node, "pattern")) {
       try {
         new RegExp(node.pattern, "u");
       } catch {
-        return `${place}: "pattern" is not a valid regular expression`;
+        return wrong('"pattern" is not a valid regular expression');
       }
     }
 
     if (types.includes("object")) {
       if (node.additionalProperties !== false) {
-        return `${place}: "additionalProperties" must be false`;
+        return wrong('"additionalProperties" must be false');
       }
-      if (!isObject(node.properties)) return `${place}: "properties" is missing`;
+      if (!isObject(node.properties)) return wrong('"properties" is missing');
       const names = Object.keys(node.properties);
       const required = has(node, "required") ? node.required : [];
       if (!Array.isArray(required) || required.some((name) => typeof name !== "string")) {
-        return `${place}: "required" must be a list of texts`;
+        return wrong('"required" must be a list of texts');
       }
-      if (isRepeated(required)) return `${place}: "required" names a property twice`;
+      if (isRepeated(required)) return wrong('"required" names a property twice');
       const isRequired = new Set(required);
       const optional = names.find((name) => !isRequired.has(name));
       if (optional !== undefined) {
-        return `${place}: "${show(optional)}" must be in "required"; use null for a value that can be absent`;
+        return wrong(
+          `"${show(optional)}" must be in "required"; use null for a value that can be absent`,
+        );
       }
       const unknown = required.find((name) => !has(node.properties, name));
       if (unknown !== undefined)
-        return `${place}: "required" names the unknown property "${show(unknown)}"`;
+        return wrong(`"required" names the unknown property "${show(unknown)}"`);
     } else {
       const key = ["properties", "required", "additionalProperties"].find((key) => has(node, key));
-      if (key) return `${place}: "${key}" needs "type": "object"`;
+      if (key) return wrong(`"${key}" needs "type": "object"`);
     }
 
     for (const [name, child] of Object.entries(node.properties ?? {})) {
-      const problem = visit(child, `${place}/properties/${show(name)}`);
+      const problem = within(() => `properties/${show(name)}`, visit(child));
       if (problem) return problem;
     }
     if (has(node, "items")) {
-      const problem = visit(node.items, `${place}/items`);
+      const problem = within(() => "items", visit(node.items));
       if (problem) return problem;
     }
     if (has(node, "anyOf")) {
       if (!Array.isArray(node.anyOf) || node.anyOf.length === 0) {
-        return `${place}: "anyOf" must be a list with at least one schema`;
+        return wrong('"anyOf" must be a list with at least one schema');
       }
       for (const [index, child] of node.anyOf.entries()) {
-        const problem = visit(child, `${place}/anyOf/${index}`);
+        const problem = within(() => `anyOf/${index}`, visit(child));
         if (problem) return problem;
       }
     }
     return null;
   };
 
-  const outer = withinStack(() => visit(schema, "#"));
-  if (outer) return outer;
-  for (const [name, definition] of Object.entries(definitions)) {
-    const inner = withinStack(() => visit(definition, `#/$defs/${show(name)}`));
-    if (inner) return inner;
-  }
-  for (const name of Object.keys(definitions)) {
-    const problem = withinStack(() =>
-      refersOnlyToItself(name, definitions)
-        ? `#/$defs/${show(name)}: $ref only leads back to itself`
-        : null,
-    );
-    if (problem) return problem;
-  }
-  return null;
+  return withinStack(() => {
+    let problem = visit(schema);
+    for (const [name, definition] of Object.entries(definitions)) {
+      problem ??= within(() => `$defs/${show(name)}`, visit(definition));
+    }
+    const loop = problem ? null : findLoop(definitions);
+    if (loop !== null) {
+      problem = within(() => `$defs/${show(loop)}`, wrong("$ref only leads back to itself"));
+    }
+    return problem && `#${problem.place}: ${problem.text}`;
+  });
 }
 
 // The definitions that a value reaches without going into one of its parts.
@@ -170,18 +189,26 @@ function directReferences(node) {
   return (node.anyOf ?? []).flatMap(directReferences);
 }
 
-// "a" -> "b" -> "a" without going into a part of the value would never end.
-function refersOnlyToItself(start, definitions) {
-  const reached = new Set();
-  const open = [start];
-  while (open.length > 0) {
-    for (const name of directReferences(definitions[open.pop()])) {
-      if (name === start) return true;
-      if (!reached.has(name)) open.push(name);
-      reached.add(name);
+/** "a" -> "b" -> "a" without going into a part of the value would never end. */
+function findLoop(definitions) {
+  const open = new Set();
+  const done = new Set();
+  const visit = (name) => {
+    if (done.has(name)) return null;
+    if (open.has(name)) return name;
+    open.add(name);
+    const loop = first(directReferences(definitions[name]));
+    done.add(name);
+    return loop;
+  };
+  const first = (names) => {
+    for (const name of names) {
+      const loop = visit(name);
+      if (loop !== null) return loop;
     }
-  }
-  return false;
+    return null;
+  };
+  return first(Object.keys(definitions));
 }
 
 function typeOf(value) {
@@ -212,10 +239,6 @@ export function checkValue(schema, value, show = (name) => name) {
   const end = performance.now() + MAX_CHECK_MS;
   let work = 0;
   let isLate = false;
-  // The place is put together only for a problem, because an answer can have many parts.
-  const within = (key, problem) =>
-    problem && { place: `/${show(key)}${problem.place}`, text: problem.text };
-  const wrong = (text) => ({ place: "", text });
   // Work can only multiply at an "anyOf", so its results are remembered.
   const results = new Map();
   const visit = (node, item) => {
@@ -267,7 +290,7 @@ export function checkValue(schema, value, show = (name) => name) {
       if (item.length > (node.maxItems ?? Infinity)) return wrong('more than "maxItems"');
       if (has(node, "items")) {
         for (const [index, child] of item.entries()) {
-          const problem = within(index, visit(node.items, child));
+          const problem = within(() => index, visit(node.items, child));
           if (problem) return problem;
         }
       }
@@ -279,7 +302,7 @@ export function checkValue(schema, value, show = (name) => name) {
         return wrong("has a property that the schema does not know");
       }
       for (const [name, child] of Object.entries(node.properties)) {
-        const problem = within(name, visit(child, item[name]));
+        const problem = within(() => show(name), visit(child, item[name]));
         if (problem) return problem;
       }
     }

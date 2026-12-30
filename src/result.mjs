@@ -99,25 +99,24 @@ export function hasPrivateText(text, secrets) {
 }
 
 /**
- * Returns a function that gives a name of the schema for a message. A short private
- * text is removed only when it is the whole name, because the message must stay clear.
+ * Returns a function that gives a name of the schema for a message. A name with a
+ * longer private text is hidden. A short one is hidden only when it is the whole
+ * name, because the message must stay clear. All searches of one call share the limit.
  */
-export function nameHider({ question, values }) {
-  const hidden = new Set([question, ...values].flatMap((item) => [item, item.trim()]));
-  return (name) => (hidden.has(name) ? "[removed]" : name);
-}
-
-/**
- * Removes every longer private text from a message about a schema. Returns nothing
- * when the search takes too long.
- */
-export function cleanDetail(text, secrets) {
-  const places = findPrivateText(text, secrets, { limit: MAX_SEARCH_MS });
-  if (!places) return "";
-  return removePlaces(
-    text,
-    places.filter(({ isShort }) => !isShort),
+export function nameHider(secrets) {
+  const whole = new Set(
+    [secrets.question, ...secrets.values].flatMap((item) => [item, item.trim()]),
   );
+  let left = MAX_SEARCH_MS;
+  return (name) => {
+    if (whole.has(name) || left <= 0) return "[removed]";
+    const begin = performance.now();
+    const isHidden = privateTexts(secrets).some(
+      ({ form, isShort }) => (!isShort && name.includes(form)) || performance.now() - begin > left,
+    );
+    left -= performance.now() - begin;
+    return isHidden ? "[removed]" : name;
+  };
 }
 
 /** Limits the work. A first line that is cut could contain an unknown part of a private text. */

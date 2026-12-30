@@ -4,15 +4,8 @@ import { join } from "node:path";
 import { checkAdapter, WrongUse } from "./adapter.mjs";
 import { readTextFile } from "./file.mjs";
 import { fileIdentity, findProgram, runProgram } from "./process.mjs";
-import {
-  cleanDetail,
-  cleanError,
-  failure,
-  failureCodes,
-  hasPrivateText,
-  nameHider,
-} from "./result.mjs";
-import { checkSchema, checkValue } from "./schema.mjs";
+import { cleanError, failure, failureCodes, hasPrivateText, nameHider } from "./result.mjs";
+import { checkSchema, checkValue, readSchema } from "./schema.mjs";
 
 const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
 const MAX_TIMEOUT_MS = 2 ** 31 - 1;
@@ -377,10 +370,11 @@ export async function ask(input) {
   const unsupported = unsupportedOption(adapter.supports, options);
   if (unsupported) return fail("option-not-supported", { detail: `Option: ${unsupported}.` });
   if (options.schema !== undefined) {
-    const problem = checkSchema(options.schema, show);
+    const { schema, problem = checkSchema(schema, show) } = readSchema(options.schema);
     if (problem) {
-      return fail("schema-not-supported", { detail: cleanDetail(problem, secrets) });
+      return fail("schema-not-supported", { detail: problem });
     }
+    options.schema = schema;
   }
 
   const privateFolder = await realpath(await mkdtemp(join(tmpdir(), "agent-ask-")));
@@ -422,8 +416,7 @@ export async function ask(input) {
   const verdict = judge(run, { text, cut, options, show });
   if (verdict.code) {
     return fail(verdict.code, {
-      // It can name a part of the schema that is also private text.
-      detail: verdict.detail && cleanDetail(verdict.detail, secrets),
+      detail: verdict.detail,
       agentState: run.agentState,
       agentError: cleanError(outcome.error?.text, secrets),
       uncheckedText: text,

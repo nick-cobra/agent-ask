@@ -308,3 +308,51 @@ test("very many names, a very long name and very many lines do not delay a failu
   assert.equal(failure.code, "schema-not-supported");
   assert.ok(failure.message.length < 100);
 });
+
+test("a very long question does not hide why an answer was refused", async (t) => {
+  const { record } = testFolder(t);
+  const lines = Array.from({ length: 250_000 }, (_, index) => `line ${index} of a long change`);
+  const { failure } = await ask({
+    adapter: standInAdapter({ record, output: '{"score":"high"}' }),
+    question: lines.join("\n"),
+    schema: object({ score: { type: "integer" } }),
+  });
+  assert.equal(failure.code, "schema-mismatch");
+  assert.match(failure.message, /#\/(score|\[removed\]): wrong type/);
+});
+
+test("a long chain of definitions is checked quickly", () => {
+  const $defs = {};
+  for (let index = 0; index < 1_500; index++)
+    $defs[`d${index}`] = { $ref: `#/$defs/d${index + 1}` };
+  $defs.d1500 = { type: "integer" };
+  const begin = performance.now();
+  assert.equal(checkSchema({ ...object({}), $defs }), null);
+  assert.ok(performance.now() - begin < 1_000);
+  $defs.d1500 = { anyOf: [{ type: "null" }, { $ref: "#/$defs/d7" }] };
+  assert.match(checkSchema({ ...object({}), $defs }), /leads back to itself/);
+});
+
+test("only the JSON of a schema counts, up to 1 MB", async () => {
+  const hidden = object({}, { required: ["score"] });
+  Object.defineProperty(hidden.properties, "score", { value: { type: "integer" } });
+  const circle = object({});
+  circle.properties.self = circle;
+  const cases = [
+    [hidden, /unknown property "score"/],
+    [circle, /not a JSON object/],
+    [object({}, { title: "t".repeat(1024 * 1024) }), /longer than 1 MB/],
+  ];
+  for (const [schema, message] of cases) {
+    const { failure } = await ask({ adapter: standInAdapter({}), question: "Q", schema });
+    assert.equal(failure.code, "schema-not-supported");
+    assert.match(failure.message, message);
+  }
+});
+
+test("a cancelled call does not check its schema", async () => {
+  const adapter = standInAdapter({});
+  const signal = AbortSignal.abort();
+  const { failure } = await ask({ adapter, question: "Q", schema: { type: "array" }, signal });
+  assert.equal(failure.code, "cancelled");
+});
