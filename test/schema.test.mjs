@@ -259,13 +259,19 @@ describe("a schema outside the accepted part is refused with its place", () => {
   }
 });
 
-test("every message puts the place of the problem before a colon", async () => {
-  // A private name is only found when it is a whole name.
-  const { failure } = await ask({
-    adapter: standInAdapter({}),
-    question: "pin",
-    schema: { ...object({}), properties: { pin: false }, required: ["pin"] },
-  });
-  assert.equal(failure.code, "schema-not-supported");
-  assert.match(failure.message, /#\/properties\/\[removed\]: a schema must be an object/);
+test("a short private text is hidden only where it is a whole name", async () => {
+  const messages = {
+    pin: "#/properties/[removed]: a schema must be an object",
+    "pin:status": "#/properties/pin:status: a schema must be an object",
+    "a/pin/b": "#/properties/a/pin/b: a schema must be an object",
+  };
+  for (const [name, message] of Object.entries(messages)) {
+    const { failure } = await ask({
+      adapter: standInAdapter({}),
+      question: "pin",
+      schema: object({ [name]: false }),
+    });
+    assert.equal(failure.code, "schema-not-supported");
+    assert.ok(failure.message.includes(message), failure.message);
+  }
 });

@@ -71,8 +71,7 @@ function findPrivateText(text, secrets, { start = 0, limit = Infinity } = {}) {
     let last = null;
     for (let at = text.indexOf(form, first); at !== -1; at = text.indexOf(form, at + 1)) {
       if (performance.now() > end) return null;
-      // A short text is compared with a whole name later, so its place stays exact.
-      if (last && !isShort && at <= last.to) last.to = at + form.length;
+      if (last && at <= last.to) last.to = at + form.length;
       else found.push((last = { from: at, to: at + form.length, isShort }));
     }
     if (performance.now() > end) return null;
@@ -97,15 +96,20 @@ export function hasPrivateText(text, secrets) {
 }
 
 /**
- * Removes private text from a message about a schema. A short text is removed
- * only where it is a whole name, because the rest of the message must stay clear.
+ * A name of the schema for a message. A short private text is removed only when it
+ * is the whole name, because the message must stay clear.
  */
+export function showName(name, { question, values }) {
+  const isPrivate = [question, ...values].some((item) => item === name || item.trim() === name);
+  return isPrivate ? "[removed]" : name;
+}
+
+/** Removes every longer private text from a message about a schema. */
 export function cleanDetail(text, secrets) {
-  const isName = ({ from, to }) => /[/"]/.test(text[from - 1]) && /[/":]/.test(text[to] ?? ":");
   const places = findPrivateText(text, secrets);
   return removePlaces(
     text,
-    places.filter((place) => !place.isShort || isName(place)),
+    places.filter(({ isShort }) => !isShort),
   );
 }
 

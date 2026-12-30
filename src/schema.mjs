@@ -42,8 +42,11 @@ function withinStack(check) {
   }
 }
 
-/** Returns what is wrong with the schema and where, or null. */
-export function checkSchema(schema) {
+/**
+ * Returns what is wrong with the schema and where, or null. A message contains
+ * each name of the schema as `show` returns it.
+ */
+export function checkSchema(schema, show = (name) => name) {
   if (!isObject(schema)) return "the schema is not a JSON object";
   const top = [schema.type].flat();
   if (top.length !== 1 || top[0] !== "object") {
@@ -55,14 +58,15 @@ export function checkSchema(schema) {
   const visit = (node, place) => {
     if (!isObject(node)) return `${place}: a schema must be an object`;
     for (const key of Object.keys(node)) {
-      if (!KEYWORDS.has(key)) return `${place}: the keyword "${key}" is not supported`;
+      if (!KEYWORDS.has(key)) return `${place}: the keyword "${show(key)}" is not supported`;
     }
     if (has(node, "$defs") && node !== schema) return `${place}: $defs is allowed only at the top`;
     if (has(node, "$ref")) {
       const name = typeof node.$ref === "string" ? REFERENCE.exec(node.$ref)?.[1] : undefined;
       if (!name)
         return `${place}: $ref must have the form "#/$defs/NAME", without "/", "~" and "%" in NAME`;
-      if (!has(definitions, name)) return `${place}: $ref names "${name}", which is not in $defs`;
+      if (!has(definitions, name))
+        return `${place}: $ref names "${show(name)}", which is not in $defs`;
       if (Object.keys(node).length > 1) return `${place}: $ref allows no other keyword beside it`;
       return null;
     }
@@ -112,18 +116,18 @@ export function checkSchema(schema) {
       if (isRepeated(required)) return `${place}: "required" names a property twice`;
       const optional = names.find((name) => !required.includes(name));
       if (optional !== undefined) {
-        return `${place}: "${optional}" must be in "required"; use null for a value that can be absent`;
+        return `${place}: "${show(optional)}" must be in "required"; use null for a value that can be absent`;
       }
       const unknown = required.find((name) => !names.includes(name));
       if (unknown !== undefined)
-        return `${place}: "required" names the unknown property "${unknown}"`;
+        return `${place}: "required" names the unknown property "${show(unknown)}"`;
     } else {
       const key = ["properties", "required", "additionalProperties"].find((key) => has(node, key));
       if (key) return `${place}: "${key}" needs "type": "object"`;
     }
 
     for (const [name, child] of Object.entries(node.properties ?? {})) {
-      const problem = visit(child, `${place}/properties/${name}`);
+      const problem = visit(child, `${place}/properties/${show(name)}`);
       if (problem) return problem;
     }
     if (has(node, "items")) {
@@ -145,13 +149,13 @@ export function checkSchema(schema) {
   const outer = withinStack(() => visit(schema, "#"));
   if (outer) return outer;
   for (const [name, definition] of Object.entries(definitions)) {
-    const inner = withinStack(() => visit(definition, `#/$defs/${name}`));
+    const inner = withinStack(() => visit(definition, `#/$defs/${show(name)}`));
     if (inner) return inner;
   }
   for (const name of Object.keys(definitions)) {
     const problem = withinStack(() =>
       refersOnlyToItself(name, definitions)
-        ? `#/$defs/${name}: $ref only leads back to itself`
+        ? `#/$defs/${show(name)}: $ref only leads back to itself`
         : null,
     );
     if (problem) return problem;
@@ -203,13 +207,13 @@ function countCharacters(text) {
 }
 
 /** Returns where the value breaks a schema that `checkSchema` accepted, or null. */
-export function checkValue(schema, value) {
+export function checkValue(schema, value, show = (name) => name) {
   const end = performance.now() + MAX_CHECK_MS;
   let work = 0;
   let isLate = false;
   // The place is put together only for a problem, because an answer can have many parts.
   const within = (key, problem) =>
-    problem && { place: `/${key}${problem.place}`, text: problem.text };
+    problem && { place: `/${show(key)}${problem.place}`, text: problem.text };
   const wrong = (text) => ({ place: "", text });
   // Work can only multiply at an "anyOf", so its results are remembered.
   const results = new Map();
@@ -269,7 +273,7 @@ export function checkValue(schema, value) {
     }
     if (type === "object" && has(node, "properties")) {
       const missing = (node.required ?? []).find((name) => !has(item, name));
-      if (missing !== undefined) return wrong(`"${missing}" is missing`);
+      if (missing !== undefined) return wrong(`"${show(missing)}" is missing`);
       if (Object.keys(item).some((name) => !has(node.properties, name))) {
         return wrong("has a property that the schema does not know");
       }

@@ -107,6 +107,16 @@ test("the example over HTTP works and starts no program", async (t) => {
   assert.equal(programs(), 0);
 });
 
+test("a long answer over HTTP stays too long when its end fails", async () => {
+  const body = new ReadableStream({
+    pull: (control) => control.enqueue(new Uint8Array(1024 * 1024).fill(97)),
+    cancel: () => Promise.reject(new Error("no")),
+  });
+  const adapter = httpAgent({ url: "http://example.test", fetch: async () => new Response(body) });
+  const { failure } = await ask({ adapter, question: "Q" });
+  assert.equal(failure.code, "answer-too-large");
+});
+
 test("the core does not know any agent", () => {
   const core = new URL("../src/", import.meta.url);
   for (const file of readdirSync(core, { withFileTypes: true })) {

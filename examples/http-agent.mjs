@@ -20,7 +20,9 @@ async function readText(response) {
       if (size > LONGEST_ANSWER_BYTES) break;
     }
   } catch {
-    error = { text: "The connection ended before the answer was complete." };
+    // Closing a response that is too long can also fail. It is still too long.
+    if (size <= LONGEST_ANSWER_BYTES)
+      error = { text: "The connection ended before the answer was complete." };
   }
   return { text: Buffer.concat(parts).toString("utf8"), error };
 }

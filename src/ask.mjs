@@ -4,7 +4,14 @@ import { join } from "node:path";
 import { checkAdapter, WrongUse } from "./adapter.mjs";
 import { readTextFile } from "./file.mjs";
 import { fileIdentity, findProgram, runProgram } from "./process.mjs";
-import { cleanDetail, cleanError, failure, failureCodes, hasPrivateText } from "./result.mjs";
+import {
+  cleanDetail,
+  cleanError,
+  failure,
+  failureCodes,
+  hasPrivateText,
+  showName,
+} from "./result.mjs";
 import { checkSchema, checkValue } from "./schema.mjs";
 
 const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
@@ -327,6 +334,7 @@ export async function ask(input) {
     instructions,
     values,
   };
+  const show = (name) => showName(name, secrets);
 
   const result = {
     ok: false,
@@ -368,7 +376,7 @@ export async function ask(input) {
   const unsupported = unsupportedOption(adapter.supports, options);
   if (unsupported) return fail("option-not-supported", { detail: `Option: ${unsupported}.` });
   if (options.schema !== undefined) {
-    const problem = checkSchema(options.schema);
+    const problem = checkSchema(options.schema, show);
     if (problem) {
       return fail("schema-not-supported", { detail: cleanDetail(problem, secrets) });
     }
@@ -411,7 +419,7 @@ export async function ask(input) {
     result.turnStored = "unknown";
   }
   const { text, cut } = limitText(outcome.text ?? "");
-  const verdict = judge(run, { text, cut, options });
+  const verdict = judge(run, { text, cut, options, show });
   if (verdict.code) {
     return fail(verdict.code, {
       // It can name a part of the schema that is also private text.
@@ -426,7 +434,7 @@ export async function ask(input) {
 }
 
 /** Decides whether the text of an agent is an answer. */
-function judge({ code, outcome }, { text, cut, options }) {
+function judge({ code, outcome }, { text, cut, options, show }) {
   if (code === "output-too-large") {
     // Without a long answer, only the notes of the agent were too long.
     return cut && !outcome.unread
@@ -461,7 +469,7 @@ function judge({ code, outcome }, { text, cut, options }) {
   if (!finite)
     return { code: "schema-mismatch", detail: "It contains a number that is too large." };
   if (!isPrintable(answer)) return { code: "schema-mismatch", detail: "#: nested too deeply" };
-  const problem = checkValue(options.schema, answer);
+  const problem = checkValue(options.schema, answer, show);
   return problem ? { code: "schema-mismatch", detail: problem } : { answer };
 }
 
