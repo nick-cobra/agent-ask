@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -83,15 +83,16 @@ test("the dependency check knows every kind that npm has", () => {
 test("the command works from a copy of the listed files", (t) => {
   assert.deepEqual(manifest.files, ["bin/", "src/", "LICENSE", "README.md", "CHANGELOG.md"]);
   const copy = emptyFolder(t);
-  for (const name of manifest.files) {
+  for (const name of ["package.json", ...manifest.files]) {
     cpSync(join(root, name), join(copy, name), { recursive: true });
   }
-  // Another version, so the copy cannot answer with the package.json of this checkout.
-  writeFileSync(join(copy, "package.json"), JSON.stringify({ ...manifest, version: "9.8.7" }));
   const command = join(copy, manifest.bin["agent-ask"]);
   for (const cwd of [copy, emptyFolder(t)]) {
-    assert.deepEqual(run(command, ["--version"], { cwd }), printed("9.8.7"));
+    assert.deepEqual(run(command, ["--version"], { cwd }), printed(manifest.version));
   }
+  // The copy reads its own package.json, not the one of this checkout.
+  writeFileSync(join(copy, "package.json"), JSON.stringify({ ...manifest, version: "9.8.7" }));
+  assert.deepEqual(run(command, ["--version"], { cwd: copy }), printed("9.8.7"));
 });
 
 test("npm can pack and install the package, and then finds the command by its name", (t) => {
@@ -104,6 +105,9 @@ test("npm can pack and install the package, and then finds the command by its na
   const [{ filename }] = JSON.parse(npm("pack", "--json", "--pack-destination", folder));
   const prefix = join(folder, "installed");
   npm("install", "--global", "--offline", "--prefix", prefix, join(folder, filename));
-  const env = { ...process.env, PATH: `${join(prefix, "bin")}:${process.env.PATH}` };
+  // Only Node.js and the new command can be found, not an agent-ask installed before.
+  const tools = emptyFolder(t);
+  symlinkSync(process.execPath, join(tools, "node"));
+  const env = { ...process.env, PATH: `${join(prefix, "bin")}:${tools}` };
   assert.deepEqual(run("agent-ask", ["--version"], { cwd: folder, env }), printed(manifest.version));
 });
