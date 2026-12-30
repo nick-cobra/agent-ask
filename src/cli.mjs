@@ -1,10 +1,9 @@
-import { constants } from "node:fs";
-import { open } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { addAbortSignal } from "node:stream";
 import { parseArgs } from "node:util";
 import { WrongUse } from "./adapter.mjs";
+import { readTextFile } from "./file.mjs";
 import { ask, version } from "./index.mjs";
 
 const HELP = `agent-ask: ask an AI coding agent for an opinion, without letting it change anything.
@@ -63,16 +62,9 @@ async function readInput(stream, signal) {
 async function readJson(file) {
   let text;
   try {
-    // Opening or reading something else, such as a pipe, could wait without an end.
-    const handle = await open(file, constants.O_RDONLY | constants.O_NONBLOCK);
-    try {
-      if (!(await handle.stat()).isFile()) throw new Error("not a file");
-      text = await handle.readFile("utf8");
-    } finally {
-      await handle.close();
-    }
+    text = await readTextFile(file);
   } catch {
-    throw new WrongUse(`file not found: ${file}`);
+    throw new WrongUse(`file cannot be read: ${file}`);
   }
   try {
     return JSON.parse(text);

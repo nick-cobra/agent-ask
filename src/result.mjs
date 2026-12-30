@@ -55,25 +55,31 @@ export function hasPrivateText(text, secrets) {
   return [...short, ...long].some((form) => text.includes(form));
 }
 
+export function removeLongPrivateText(text, secrets) {
+  // Longest first, so a part never destroys a longer text that contains it.
+  const forms = [...new Set(privateTexts(secrets).long)].sort((a, b) => b.length - a.length);
+  return forms.reduce((rest, form) => rest.replaceAll(form, "[removed]"), text);
+}
+
+const lastLine = (text) => text.split(/\r?\n/).findLast((line) => line.trim() !== "") ?? "";
+
 /**
  * Removes the question, passed values and longer lines of the question and the
- * instructions from the last line of an agent's error text.
+ * instructions from the last line of an agent's error text. Returns nothing when
+ * a text that is too short to replace is in that line.
  */
 export function cleanError(text, secrets) {
-  const { whole, short, long } = privateTexts(secrets);
-  // A text with several lines must go before the last line is chosen.
-  let all = String(text ?? "");
-  for (const item of whole.filter((item) => item.includes("\n"))) {
-    if (item.length < LONG_ENOUGH && all.includes(item)) return "";
-    all = all.replaceAll(item, "[removed]");
-  }
-  let line = all.split(/\r?\n/).findLast((item) => item.trim() !== "") ?? "";
-  // Checked before anything is replaced in the line, because a short text can be
-  // part of a longer one.
+  const { whole, short } = privateTexts(secrets);
+  const original = String(text ?? "").trimEnd();
+  const line = lastLine(original);
   if (short.some((form) => line.includes(form))) return "";
-  // Longest first, so a part never destroys a longer text that contains it.
-  for (const form of [...new Set(long)].sort((a, b) => b.length - a.length)) {
-    line = line.replaceAll(form, "[removed]");
+  // A text with several lines must go before the last line is chosen.
+  let rest = original;
+  for (const item of whole.filter((item) => item.includes("\n"))) {
+    const end = original.lastIndexOf(item) + item.length;
+    const isInLastLine = original.includes(item) && end > original.length - line.length;
+    if (item.length < LONG_ENOUGH && isInLastLine) return "";
+    rest = rest.replaceAll(item, "[removed]");
   }
-  return line.trim().slice(0, MAX_ERROR_LENGTH);
+  return removeLongPrivateText(lastLine(rest), secrets).trim().slice(0, MAX_ERROR_LENGTH);
 }

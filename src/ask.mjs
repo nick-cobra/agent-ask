@@ -1,9 +1,16 @@
-import { mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
+import { mkdtemp, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkAdapter, WrongUse } from "./adapter.mjs";
+import { readTextFile } from "./file.mjs";
 import { fileIdentity, findProgram, runProgram } from "./process.mjs";
-import { cleanError, failure, failureCodes, hasPrivateText } from "./result.mjs";
+import {
+  cleanError,
+  failure,
+  failureCodes,
+  hasPrivateText,
+  removeLongPrivateText,
+} from "./result.mjs";
 import { checkSchema, checkValue } from "./schema.mjs";
 
 const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
@@ -13,7 +20,7 @@ export const MAX_ANSWER_BYTES = 8 * 1024 * 1024;
 const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 const VERSION_TIMEOUT_MS = 20_000;
 const MAX_VERSION_BYTES = 64 * 1024;
-const READ_TIMEOUT_MS = 1_000;
+const READ_TIMEOUT_MS = 500;
 const DELETE_TIMEOUT_MS = 1_000;
 
 const PASSED_VARIABLES = [
@@ -294,10 +301,11 @@ export async function ask(input) {
   const images = await Promise.all(options.images.map((path) => realPath(path, "image")));
   const instructions = await Promise.all(
     options.instructions.map(async (path) => {
-      const file = await realPath(path, "file");
-      return readFile(file, "utf8").catch(() => {
+      try {
+        return await readTextFile(path);
+      } catch {
         throw new WrongUse(`file cannot be read: ${path}`);
-      });
+      }
     }),
   );
   const secrets = {
@@ -331,7 +339,10 @@ export async function ask(input) {
   if (unsupported) return fail("option-not-supported", { detail: `Option: ${unsupported}.` });
   if (options.schema !== undefined) {
     const problem = checkSchema(options.schema);
-    if (problem) return fail("schema-not-supported", { detail: problem });
+    if (problem) {
+      const detail = removeLongPrivateText(problem, secrets);
+      return fail("schema-not-supported", { detail });
+    }
   }
   if (signal?.aborted) return fail("cancelled");
 
@@ -375,6 +386,10 @@ export async function ask(input) {
   if (verdict.code) {
     // After a failure, private text is only in the unchecked text.
     if (hasPrivateText(result.answeredModel, secrets)) result.answeredModel = "not reported";
+    for (const name of ["agentVersion", "conversation"]) {
+      const isOwn = result[name] === options[name];
+      if (!isOwn && hasPrivateText(result[name] ?? "", secrets)) result[name] = null;
+    }
     if (hasPrivateText(JSON.stringify(result.usage), secrets)) result.usage = null;
     return fail(verdict.code, {
       // It can name a part of the schema that is also private text.
@@ -408,11 +423,13 @@ function judge({ code, outcome }, { text, cut, options }) {
   let answer;
   let finite = true;
   try {
-    answer = JSON.parse(text, (key, value) => {
-      // A number such as 1e400 becomes Infinity, which JSON cannot represent.
+    // A number such as 1e400 becomes Infinity, which JSON cannot represent. Looking
+    // at every value is slow, so it needs a sign of such a number.
+    const look = (key, value) => {
       if (typeof value === "number" && !Number.isFinite(value)) finite = false;
       return value;
-    });
+    };
+    answer = JSON.parse(text, /\de\+?\d{2}|\d{300}/i.test(text) ? look : undefined);
   } catch (error) {
     if (error instanceof RangeError) {
       return { code: "schema-mismatch", detail: "#: nested too deeply" };

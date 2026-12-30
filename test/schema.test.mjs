@@ -86,7 +86,12 @@ test("definitions that multiply the work end with a clear result", () => {
   let a = 1;
   for (let depth = 0; depth < 60; depth++) a = [a];
   assert.equal(checkSchema(branching), null);
-  assert.notEqual(checkValue(branching, { a }), null);
+  assert.match(checkValue(branching, { a }), /too much work/);
+});
+
+test("an answer with a million small parts is accepted", () => {
+  const list = object({ a: { type: "array", items: { type: "integer" } } });
+  assert.equal(checkValue(list, { a: Array(1_000_001).fill(0) }), null);
 });
 
 test("a type can be a list also at the top level", () => {
@@ -174,6 +179,10 @@ describe("a schema outside the accepted part is refused with its place", () => {
     "a wrong limit": [object({ a: { type: "string", maxLength: -1 } }), /"maxLength"/],
     "a repeated name in required": [object({ a: {} }, { required: ["a", "a"] }), /twice/],
     "a repeated type": [object({ a: { type: ["null", "null"] } }), /repeated/],
+    "properties without a type": [
+      object({ a: { additionalProperties: false } }),
+      /a: "additionalProperties" needs/,
+    ],
     "no text in required": [
       object({}, { required: [{ toString: null }] }),
       /"required" must be a list/,

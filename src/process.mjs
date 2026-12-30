@@ -10,7 +10,7 @@ const LOOK_TIMEOUT_MS = 1_000;
 const FORCE_AFTER_MS = 5_000;
 // With one last look, the end of the output and the deletion of the folder, a
 // call still returns within 10 seconds.
-const GIVE_UP_AFTER_MS = 6_000;
+const GIVE_UP_AFTER_MS = 5_500;
 const POLL_MS = 50;
 const DRAIN_QUIET_MS = 50;
 const DRAIN_LIMIT_MS = 500;
@@ -63,9 +63,9 @@ function processTable() {
         if (error) return resolve(null);
         const rows = stdout.split("\n").flatMap((line) => {
           const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.+?)\s*$/.exec(line);
-          if (!match || match[4].startsWith("Z")) return [];
+          if (!match) return [];
           const [pid, parent, group] = match.slice(1, 4).map(Number);
-          return [{ pid, parent, group, start: match[5] }];
+          return [{ pid, parent, group, hasEnded: match[4].startsWith("Z"), start: match[5] }];
         });
         resolve(rows);
       },
@@ -93,62 +93,56 @@ function exists(pid) {
 
 /**
  * Follows a program and what it starts. A number is used again by the system
- * after a process ends, so each one is remembered with its start time.
+ * after a process ends, so each one is remembered with its start time. The number
+ * of the group is safe as long as the group has a member.
  */
 class Family {
   #known = new Map();
-  // After the end of the agent, the system can give its number to another program.
+  #living = [];
+  // The number of the ended agent belongs to another program now.
   #rootIsOther = false;
-  #living;
 
   constructor(root) {
     this.root = root;
-    this.#living = [root];
   }
 
-  /** Looks once and returns the living members. A slow look does not delay the next one. */
+  hasGroup() {
+    return !this.#rootIsOther && exists(-this.root);
+  }
+
+  /**
+   * Looks once. `members` are the living processes in the table. Without the
+   * table, `unsure` are earlier members whose number is still in use. `hidden` says
+   * that the group has a member which the table does not show.
+   */
   async look() {
     const table = await processTable();
-    const living = table ? this.#findIn(table) : this.#guess();
-    this.#living = living;
-    return living;
+    if (table) this.#living = this.#findIn(table);
+    const isShown = table?.some((row) => row.group === this.root);
+    return {
+      members: table ? this.#living : [],
+      unsure: table ? [] : this.#living.filter((pid) => pid !== this.root && exists(pid)),
+      hidden: !isShown && this.hasGroup(),
+    };
   }
 
   #findIn(table) {
-    const living = new Map();
     const root = table.find((row) => row.pid === this.root);
     if (root && (this.#known.get(root.pid) ?? root.start) !== root.start) this.#rootIsOther = true;
-    for (const row of table) {
-      if (this.#known.get(row.pid) === row.start) living.set(row.pid, row);
-    }
+    const living = new Set();
     for (let found = true; found;) {
       found = false;
-      for (const row of table) {
-        if (living.has(row.pid) || row.pid === process.pid) continue;
-        const isOwn = !this.#rootIsOther && (row.group === this.root || row.pid === this.root);
-        if (isOwn || living.has(row.parent)) {
-          living.set(row.pid, row);
+      for (const { pid, parent, group, start, hasEnded } of table) {
+        if (hasEnded || living.has(pid) || pid === process.pid) continue;
+        const isInGroup = !this.#rootIsOther && (group === this.root || pid === this.root);
+        if (isInGroup || this.#known.get(pid) === start || living.has(parent)) {
+          living.add(pid);
+          this.#known.set(pid, start);
           found = true;
         }
       }
     }
-    for (const row of living.values()) this.#known.set(row.pid, row.start);
-    // A member can start another one while the table is read. The group knows both.
-    if (living.size === 0 && !this.#rootIsOther && exists(-this.root)) return [this.root];
-    return [...living.keys()];
-  }
-
-  /** Without the table: the members of the last look, and the group as a whole. */
-  #guess() {
-    const living = this.#living.filter((pid) => pid !== this.root && exists(pid));
-    if (this.#rootIsOther) return living;
-    return exists(this.root) || exists(-this.root) ? [this.root, ...living] : living;
-  }
-
-  send(pid, name) {
-    send(pid, name);
-    // Also reaches a member of the group that no look has seen.
-    if (pid === this.root) send(-this.root, name);
+    return [...living];
   }
 }
 
@@ -156,19 +150,25 @@ class Family {
 async function endFamily(family) {
   const begin = Date.now();
   const asked = new Set();
-  let living = [];
+  const ask = (pid) => {
+    if (!asked.has(pid)) send(pid, "SIGTERM");
+    asked.add(pid);
+  };
+  let left = [];
   while (Date.now() - begin < GIVE_UP_AFTER_MS) {
-    living = await family.look();
-    if (living.length === 0) return [];
-    const force = Date.now() - begin >= FORCE_AFTER_MS;
-    for (const pid of living) {
-      if (force) family.send(pid, "SIGKILL");
-      else if (!asked.has(pid)) family.send(pid, "SIGTERM");
-      asked.add(pid);
+    const { members, unsure, hidden } = await family.look();
+    left = [...new Set([...(hidden ? [family.root] : []), ...members, ...unsure])];
+    if (left.length === 0) return [];
+    if (Date.now() - begin >= FORCE_AFTER_MS) {
+      for (const pid of members) send(pid, "SIGKILL");
+      if (family.hasGroup()) send(-family.root, "SIGKILL");
+    } else {
+      members.forEach(ask);
+      if (hidden) ask(-family.root);
     }
     await wait(POLL_MS);
   }
-  return living;
+  return left;
 }
 
 /** Keeps the first `limit` bytes of a stream and says when there were more. */

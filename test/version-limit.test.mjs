@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import childProcess from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { test } from "node:test";
 import { ask } from "../src/index.mjs";
@@ -48,4 +50,31 @@ test("the time for finding the program is a part of these 20 seconds", async (t)
   assert.equal(failure.code, "timed-out");
   assert.equal(failure.agentState, "never-started");
   assert.equal(wasStarted(), false);
+});
+
+test("a start of the agent that takes too long does not send the question", async (t) => {
+  const { record, starts } = testFolder(t);
+  const adapter = standInAdapter({ record });
+  const { prepare } = adapter.program;
+  const { spawn } = childProcess;
+  let later = 0;
+  const now = Date.now.bind(Date);
+  t.mock.method(Date, "now", () => now() + later);
+  adapter.program.prepare = (call) => {
+    t.mock.method(childProcess, "spawn", (...args) => {
+      const child = spawn(...args);
+      child.prependOnceListener("spawn", () => (later = 60_000));
+      return child;
+    });
+    syncBuiltinESMExports();
+    return prepare(call);
+  };
+  let started = false;
+  const onStart = () => (started = true);
+  const { failure } = await ask({ adapter, question: "Q", timeoutMs: 30_000, onStart });
+  t.mock.restoreAll();
+  syncBuiltinESMExports();
+  assert.equal(failure.code, "timed-out");
+  assert.equal(started, false);
+  assert.ok(starts().every(({ question }) => question === ""));
 });

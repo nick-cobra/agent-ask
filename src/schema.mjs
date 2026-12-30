@@ -26,7 +26,8 @@ const KEYWORDS = new Set([
 const COUNTS = ["minLength", "maxLength", "minItems", "maxItems"];
 const REFERENCE = /^#\/\$defs\/([^/~%]+)$/;
 // Definitions that branch and refer to each other can multiply the work without an end.
-const MAX_STEPS = 1_000_000;
+const MAX_CHECK_MS = 1_000;
+const WORK_BETWEEN_LOOKS = 10_000;
 
 const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 const has = (object, key) => Object.hasOwn(object, key);
@@ -190,61 +191,83 @@ function same(a, b) {
   );
 }
 
+function countCharacters(text) {
+  let count = 0;
+  for (const _ of text) count++;
+  return count;
+}
+
 /** Returns where the value breaks a schema that `checkSchema` accepted, or null. */
 export function checkValue(schema, value) {
-  let steps = 0;
-  const visit = (node, item, place) => {
-    if (++steps > MAX_STEPS) return `${place}: too much work to check`;
-    if (has(node, "$ref")) return visit(schema.$defs[REFERENCE.exec(node.$ref)[1]], item, place);
+  const end = performance.now() + MAX_CHECK_MS;
+  let work = 0;
+  let isLate = false;
+  // The place is put together only for a problem, because an answer can have many parts.
+  const within = (key, problem) =>
+    problem && { place: `/${key}${problem.place}`, text: problem.text };
+  const wrong = (text) => ({ place: "", text });
+  const visit = (node, item) => {
+    // Asking for the time is slow, so it follows the amount of work.
+    work += typeof item === "string" ? item.length : 1;
+    if (work > WORK_BETWEEN_LOOKS) {
+      work = 0;
+      isLate ||= performance.now() > end;
+    }
+    if (isLate) return wrong("");
+    if (has(node, "$ref")) return visit(schema.$defs[REFERENCE.exec(node.$ref)[1]], item);
 
     const type = typeOf(item);
     if (has(node, "type")) {
-      const allowed = [node.type].flat();
-      const fits =
-        allowed.includes(type) || (allowed.includes("integer") && Number.isInteger(item));
-      if (!fits) return `${place}: wrong type`;
+      const allows = (name) =>
+        Array.isArray(node.type) ? node.type.includes(name) : node.type === name;
+      if (!allows(type) && !(Number.isInteger(item) && allows("integer")))
+        return wrong("wrong type");
     }
     if (has(node, "enum") && !node.enum.some((option) => same(option, item))) {
-      return `${place}: not in "enum"`;
+      return wrong('not in "enum"');
     }
-    if (has(node, "const") && !same(node.const, item)) return `${place}: not the "const" value`;
+    if (has(node, "const") && !same(node.const, item)) return wrong('not the "const" value');
     if (type === "string") {
-      const length = [...item].length;
-      if (length < (node.minLength ?? 0)) return `${place}: shorter than "minLength"`;
-      if (length > (node.maxLength ?? Infinity)) return `${place}: longer than "maxLength"`;
+      const length = has(node, "minLength") || has(node, "maxLength") ? countCharacters(item) : 0;
+      if (length < (node.minLength ?? 0)) return wrong('shorter than "minLength"');
+      if (length > (node.maxLength ?? Infinity)) return wrong('longer than "maxLength"');
       if (has(node, "pattern") && !new RegExp(node.pattern, "u").test(item)) {
-        return `${place}: does not match "pattern"`;
+        return wrong('does not match "pattern"');
       }
     }
     if (type === "number") {
-      if (item < (node.minimum ?? -Infinity)) return `${place}: below "minimum"`;
-      if (item > (node.maximum ?? Infinity)) return `${place}: above "maximum"`;
+      if (item < (node.minimum ?? -Infinity)) return wrong('below "minimum"');
+      if (item > (node.maximum ?? Infinity)) return wrong('above "maximum"');
     }
     if (type === "array") {
-      if (item.length < (node.minItems ?? 0)) return `${place}: fewer than "minItems"`;
-      if (item.length > (node.maxItems ?? Infinity)) return `${place}: more than "maxItems"`;
+      if (item.length < (node.minItems ?? 0)) return wrong('fewer than "minItems"');
+      if (item.length > (node.maxItems ?? Infinity)) return wrong('more than "maxItems"');
       if (has(node, "items")) {
         for (const [index, child] of item.entries()) {
-          const problem = visit(node.items, child, `${place}/${index}`);
+          const problem = within(index, visit(node.items, child));
           if (problem) return problem;
         }
       }
     }
     if (type === "object" && has(node, "properties")) {
       const missing = (node.required ?? []).find((name) => !has(item, name));
-      if (missing !== undefined) return `${place}: "${missing}" is missing`;
+      if (missing !== undefined) return wrong(`"${missing}" is missing`);
       if (Object.keys(item).some((name) => !has(node.properties, name))) {
-        return `${place}: has a property that the schema does not know`;
+        return wrong("has a property that the schema does not know");
       }
       for (const [name, child] of Object.entries(node.properties)) {
-        const problem = visit(child, item[name], `${place}/${name}`);
+        const problem = within(name, visit(child, item[name]));
         if (problem) return problem;
       }
     }
-    if (has(node, "anyOf") && node.anyOf.every((option) => visit(option, item, place) !== null)) {
-      return `${place}: matches no schema in "anyOf"`;
+    if (has(node, "anyOf") && node.anyOf.every((option) => visit(option, item) !== null)) {
+      return wrong('matches no schema in "anyOf"');
     }
     return null;
   };
-  return withinStack(() => visit(schema, value, "#"));
+  return withinStack(() => {
+    const problem = visit(schema, value);
+    if (isLate) return "#: too much work to check";
+    return problem && `#${problem.place}: ${problem.text}`;
+  });
 }

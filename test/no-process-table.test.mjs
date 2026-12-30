@@ -63,25 +63,70 @@ test("without the process table, a process that refuses signals is reported", as
   assert.deepEqual(remainingProcesses, [pid]);
 });
 
-test("another program that gets the number of the agent is not touched", async (t) => {
+const row = (pid, parent, group, { state = "S", hour = 10 } = {}) =>
+  `${pid} ${parent} ${group} ${state} Thu Dec 31 ${hour}:00:00 2026\n`;
+
+/** Runs a short agent with an invented process table. `later` describes it after its end. */
+async function runWithTable(t, { during, later, exists = () => false }) {
   const { folder, record } = testFolder(t);
   const startFile = join(folder, "start");
-  let later = 0;
+  const { kill } = process;
+  let looks = 0;
   withoutTable(t, (file, args, options, done) => {
     const pid = existsSync(startFile) && Number(readFileSync(startFile, "utf8"));
     if (!pid) return done(null, "");
-    // The agent has ended, and the next program has its number and group.
-    const time = isAlive(pid) ? "10:00:00" : "11:00:00";
-    // Later looks fail. What is known about the number must stay.
-    if (!isAlive(pid) && ++later > 1) return done(new Error("no ps"));
-    done(null, `${pid} 1 ${pid} S Thu Dec 31 ${time} 2026\n`);
+    const table = isAlive(pid) ? during(pid) : later(pid, looks++);
+    done(table === null ? new Error("no ps") : null, table);
   });
+  const signals = [];
+  const onStart = () =>
+    t.mock.method(process, "kill", (pid, name) => {
+      const root = Number(readFileSync(startFile, "utf8"));
+      if (name !== 0) return signals.push([pid === -root ? "group" : pid, name]);
+      if (Math.abs(pid) === root && pid > 0) return kill.call(process, pid, name);
+      if (!exists(pid, signals)) throw Object.assign(new Error("gone"), { code: "ESRCH" });
+    });
   const { ask } = await import("../src/index.mjs");
-  const kill = t.mock.method(process, "kill");
   const adapter = standInAdapter({ record, startFile, output: "a", waitMs: 1_000 });
-  const { ok, remainingProcesses } = await ask({ adapter, question: "Q" });
-  const signals = kill.mock.calls.filter((call) => call.arguments[1] !== 0);
-  assert.equal(ok, true);
-  assert.deepEqual(remainingProcesses, []);
-  assert.deepEqual(signals, []);
+  const result = await ask({ adapter, question: "Q", onStart });
+  t.mock.restoreAll();
+  assert.equal(result.ok, true);
+  return { signals, remaining: result.remainingProcesses };
+}
+
+test("another program that gets the number of the agent is not touched", async (t) => {
+  const { signals, remaining } = await runWithTable(t, {
+    during: (pid) => row(pid, 1, pid),
+    later: (pid) => row(pid, 1, pid, { hour: 11 }),
+    exists: () => true,
+  });
+  assert.deepEqual([signals, remaining], [[], []]);
+});
+
+test("without the table, a number that was a member is not signalled", async (t) => {
+  const { signals, remaining } = await runWithTable(t, {
+    during: (pid) => row(pid, 1, pid) + row(999_999, pid, 999_999),
+    // The member has ended. Another program has its number when the table is back.
+    later: (pid, looks) => (looks < 2 ? null : row(999_999, 1, 999_999, { hour: 11 })),
+    exists: (pid) => pid === 999_999,
+  });
+  assert.deepEqual([signals, remaining], [[], []]);
+});
+
+test("a member of the group that the table does not show is ended", async (t) => {
+  const { signals, remaining } = await runWithTable(t, {
+    during: (pid) => row(pid, 1, pid),
+    later: () => "",
+    exists: (pid, sent) => pid < 0 && sent.length === 0,
+  });
+  assert.deepEqual([signals, remaining], [[["group", "SIGTERM"]], []]);
+});
+
+test("a member that has ended but is still in the table does not hold the call", async (t) => {
+  const { signals, remaining } = await runWithTable(t, {
+    during: (pid) => row(pid, 1, pid),
+    later: (pid) => row(999_999, 1, pid, { state: "Z" }),
+    exists: () => true,
+  });
+  assert.deepEqual([signals, remaining], [[], []]);
 });

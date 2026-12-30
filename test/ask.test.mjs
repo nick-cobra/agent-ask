@@ -467,6 +467,17 @@ test("over HTTP, an answer after the time is over does not count", async () => {
   assert.equal(failure.uncheckedText, "late");
 });
 
+test("a question that is also a name in a refused schema is not in the message", async (t) => {
+  const { record } = testFolder(t);
+  const wrong = { ...schema, properties: { privateField: { format: "date" } } };
+  wrong.required = ["privateField"];
+  const adapter = standInAdapter({ record });
+  const { failure } = await ask({ adapter, question: "privateField", schema: wrong });
+  assert.equal(failure.code, "schema-not-supported");
+  assert.match(failure.message, /"format"/);
+  assert.equal(failure.message.includes("privateField"), false);
+});
+
 test("a name in the schema that is also the question is not in the message", async (t) => {
   const { record } = testFolder(t);
   const named = { ...schema, properties: { privateField: { type: "string" } } };
@@ -501,9 +512,11 @@ test("a reader that hangs does not hold the call", async (t) => {
 test("a number that JSON cannot represent is refused", async (t) => {
   const { record } = testFolder(t);
   const number = { ...schema, properties: { good: { type: "number" } } };
-  const adapter = standInAdapter({ record, output: '{"good":1e400}' });
-  const { failure } = await ask({ adapter, question: "Q", schema: number });
-  assert.equal(failure.code, "schema-mismatch");
+  for (const value of ["1e400", "-1E+999", "9".repeat(400)]) {
+    const adapter = standInAdapter({ record, output: `{"good":${value}}` });
+    const { failure } = await ask({ adapter, question: "Q", schema: number });
+    assert.equal(failure.code, "schema-mismatch");
+  }
 });
 
 test("a preparation that hangs ends with the call", async (t) => {

@@ -162,6 +162,12 @@ test("a schema that is not an ordinary file is refused and not waited for", (t) 
   assert.equal(status, 2);
 });
 
+test("a short value above the last line of the error does not hide that line", () => {
+  const secrets = { question: "Long question", instructions: [], values: ["ab\ncd"] };
+  assert.equal(cleanError("ab\ncd\nthe reason", secrets), "the reason");
+  assert.equal(cleanError("the reason\nab\ncd", secrets), "");
+});
+
 test("a private text that the limit of the error output cuts is not shown", async (t) => {
   const { record } = testFolder(t);
   process.env.AGENT_ASK_PRIVATE = "s".repeat(200);
@@ -253,6 +259,8 @@ describe("an error line of the agent that repeats private text", () => {
         exitCode: 1,
         model: `model for ${value}`,
         usage: { note: value },
+        // An ID is one word, so it cannot repeat a value with several lines.
+        conversation: value.includes("\n") ? "c-1" : `about-${value}`,
       };
       const parts = [...question.split("\n"), ...value.split("\n")];
       const assertClean = (text) => {
@@ -262,6 +270,7 @@ describe("an error line of the agent that repeats private text", () => {
       const { failure } = await ask({
         adapter: standInAdapter(scenario),
         question,
+        keep: true,
         passEnv: ["AGENT_ASK_PRIVATE"],
       });
       assertClean(failure.message);
@@ -269,7 +278,13 @@ describe("an error line of the agent that repeats private text", () => {
       assert.equal(failure.agentError === "", empty);
       assert.equal(failure.uncheckedText, scenario.output);
 
-      const args = ["--adapter", adapterFile(folder, scenario), "--pass-env", "AGENT_ASK_PRIVATE"];
+      const args = [
+        "--adapter",
+        adapterFile(folder, scenario),
+        "--keep",
+        "--pass-env",
+        "AGENT_ASK_PRIVATE",
+      ];
       const plain = run([...args, question]);
       assert.equal(plain.status, 1);
       assertClean(plain.stdout + plain.stderr);
