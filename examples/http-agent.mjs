@@ -48,7 +48,7 @@ export function httpAgent({ url, fetch = globalThis.fetch }) {
       if (response.ok) {
         return { ...(await readText(response)), model: response.headers.get("x-model") };
       }
-      await response.body?.cancel();
+      await response.body?.cancel().catch(() => {});
       const codes = { 401: "signed-out", 429: "limit-reached" };
       return { error: { code: codes[response.status], text: `HTTP ${response.status}` } };
     },

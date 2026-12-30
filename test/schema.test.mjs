@@ -264,14 +264,27 @@ test("a short private text is hidden only where it is a whole name", async () =>
     pin: "#/properties/[removed]: a schema must be an object",
     "pin:status": "#/properties/pin:status: a schema must be an object",
     "a/pin/b": "#/properties/a/pin/b: a schema must be an object",
+    "my 😀😀😀😀": "#/properties/my 😀😀😀😀: a schema must be an object",
   };
   for (const [name, message] of Object.entries(messages)) {
     const { failure } = await ask({
       adapter: standInAdapter({}),
-      question: "pin",
+      question: name.includes("😀") ? "😀😀😀😀" : "pin",
       schema: object({ [name]: false }),
     });
     assert.equal(failure.code, "schema-not-supported");
     assert.ok(failure.message.includes(message), failure.message);
   }
+});
+
+test("many names and a very long question do not delay the check of a schema", async () => {
+  const names = Array.from({ length: 7_000 }, (_, index) => [`name${index}`, { type: "integer" }]);
+  const begin = performance.now();
+  const { failure } = await ask({
+    adapter: standInAdapter({}),
+    question: `${" ".repeat(8 * 1024 * 1024)}Q`,
+    schema: object({ ...Object.fromEntries(names), last: { minLength: -1 } }),
+  });
+  assert.equal(failure.code, "schema-not-supported");
+  assert.ok(performance.now() - begin < 5_000);
 });

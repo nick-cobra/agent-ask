@@ -10,7 +10,7 @@ import {
   failure,
   failureCodes,
   hasPrivateText,
-  showName,
+  nameHider,
 } from "./result.mjs";
 import { checkSchema, checkValue } from "./schema.mjs";
 
@@ -334,7 +334,7 @@ export async function ask(input) {
     instructions,
     values,
   };
-  const show = (name) => showName(name, secrets);
+  const show = nameHider(secrets);
 
   const result = {
     ok: false,

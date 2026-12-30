@@ -36,6 +36,9 @@ const MAX_ERROR_LENGTH = 500;
 const MAX_SEARCHED_LENGTH = 1024 * 1024;
 const MAX_SEARCH_MS = 100;
 
+// A character such as an emoji can count twice in `length`.
+const isShortText = (text) => text.length < 2 * LONG_ENOUGH && [...text].length < LONG_ENOUGH;
+
 // An agent often prints its input as JSON, where some characters look different.
 const formsOf = (text) => [text, JSON.stringify(text).slice(1, -1)];
 
@@ -52,10 +55,10 @@ function listPrivateTexts({ question, instructions, values }) {
   const lines = [question, ...instructions, ...values]
     .flatMap((item) => item.split(/\r?\n/))
     .flatMap((item) => [item, item.trim()])
-    .filter((item) => item.length >= LONG_ENOUGH);
+    .filter((item) => !isShortText(item));
   return [...new Set([...whole, ...lines])]
     .filter(Boolean)
-    .flatMap((item) => formsOf(item).map((form) => ({ form, isShort: item.length < LONG_ENOUGH })));
+    .flatMap((item) => formsOf(item).map((form) => ({ form, isShort: isShortText(item) })));
 }
 
 /**
@@ -96,12 +99,12 @@ export function hasPrivateText(text, secrets) {
 }
 
 /**
- * A name of the schema for a message. A short private text is removed only when it
- * is the whole name, because the message must stay clear.
+ * Returns a function that gives a name of the schema for a message. A short private
+ * text is removed only when it is the whole name, because the message must stay clear.
  */
-export function showName(name, { question, values }) {
-  const isPrivate = [question, ...values].some((item) => item === name || item.trim() === name);
-  return isPrivate ? "[removed]" : name;
+export function nameHider({ question, values }) {
+  const hidden = new Set([question, ...values].flatMap((item) => [item, item.trim()]));
+  return (name) => (hidden.has(name) ? "[removed]" : name);
 }
 
 /** Removes every longer private text from a message about a schema. */
