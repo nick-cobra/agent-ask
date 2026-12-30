@@ -51,6 +51,8 @@ export function failure(
 }
 
 const LONG_ENOUGH = 8;
+// Some texts end a line with a carriage return alone.
+const LINE_END = /[\r\n]+/;
 const MAX_ERROR_LENGTH = 500;
 const MAX_CHECKED_LENGTH = 64_000;
 const MAX_CHECK_MS = 100;
@@ -62,7 +64,7 @@ const isLong = (text) => text.length >= 2 * LONG_ENOUGH || [...text].length >= L
 function listPrivateTexts({ question, instructions, values }) {
   const whole = [question, ...values].map((text) => text.trim());
   const lines = [question, ...instructions, ...values]
-    .flatMap((text) => text.split(/\r?\n/))
+    .flatMap((text) => text.split(LINE_END))
     .map((line) => line.trim())
     .filter(isLong);
   return [...new Set([...whole, ...lines])].filter(Boolean);
@@ -108,7 +110,7 @@ export function privacyCheck(secrets) {
 /** The last line of an agent's error text, or nothing when it contains private text. */
 export function lastErrorLine(text, isPrivate) {
   const all = text.trimEnd();
-  const line = all.slice(all.lastIndexOf("\n") + 1).trim();
+  const line = all.split(LINE_END).at(-1).trim();
   if (isPrivate(line)) return "";
   // Without half of a character that the limit cuts in two.
   return line.slice(0, MAX_ERROR_LENGTH).replace(/[\ud800-\udbff]$/, "");

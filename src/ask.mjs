@@ -276,15 +276,28 @@ function hasInfinity(answer) {
 }
 
 /** The failure of a promise that an adapter gave by mistake must not end the program. */
-function ignoreFailures(...values) {
-  for (const value of values) Promise.resolve(value).catch(() => {});
+function ignoreFailures(value) {
+  for (const promise of findPromises(value)) Promise.resolve(promise).catch(() => {});
+}
+
+/** Finds promises also inside of lists and objects. */
+function findPromises(value) {
+  const promises = [];
+  // The loop also goes through what is added while it runs.
+  const found = new Set([value]);
+  for (const item of found) {
+    if (typeof item !== "object" || !item || ArrayBuffer.isView(item)) continue;
+    if (typeof item.then === "function") promises.push(item);
+    else for (const inner of Object.values(item)) found.add(inner);
+  }
+  return promises;
 }
 
 /** Accepts only what the contract allows, because this comes from outside the library. */
 function checkOutcome(outcome) {
   const text = (value) => (typeof value === "string" ? value : undefined);
   const { usage, error } = outcome ?? {};
-  ignoreFailures(outcome?.text, outcome?.model, outcome?.conversation, usage, error, error?.text);
+  ignoreFailures(outcome);
   const checked = {
     text: text(outcome?.text) ?? "",
     model: text(outcome?.model) || undefined,
@@ -445,7 +458,8 @@ export async function ask(input) {
   // The agent has ended before the caller gets its own error back.
   if (caller.mistake) throw caller.mistake.error;
   result.agentVersion = run.version ?? null;
-  result.remainingProcesses = run.remaining ?? [];
+  // A process, for example of the search for the version, can have ended in the meantime.
+  result.remainingProcesses = (run.remaining ?? []).filter(isLeft);
   if (run.agentState === "never-started") {
     return fail(run.code, {
       detail: run.detail,
@@ -571,8 +585,7 @@ async function askProgram({ program }, call, { environment, deadline, signal, on
     outputLimit: MAX_OUTPUT_BYTES,
     onStart,
   });
-  // A process of the search for the version can have ended in the meantime.
-  const remaining = [...found.remaining.filter(isLeft), ...run.remaining];
+  const remaining = [...found.remaining, ...run.remaining];
   if (!run.started) return neverStarted(run.code, { version, detail: run.detail, remaining });
   const outcome = await readOutcome(program, run, call);
   return {
@@ -588,9 +601,8 @@ async function askProgram({ program }, call, { environment, deadline, signal, on
 /** Reads how to start the agent. A wrong input would be noticed only after the start. */
 function readStart(prepared) {
   const { args, cwd, input, conversation, error } = prepared ?? {};
-  const values = Object.values(prepared ?? {});
-  ignoreFailures(...values);
-  if (values.some((value) => typeof value?.then === "function")) {
+  ignoreFailures(prepared);
+  if (findPromises(prepared).length > 0) {
     throw new Error("The adapter gave a promise inside of the start");
   }
   if (error) return { error: checkOutcome({ error }).error };

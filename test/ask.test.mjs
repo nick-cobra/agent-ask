@@ -672,12 +672,17 @@ test("a forgotten await in an adapter does not end the program", async (t) => {
     () => ({ text: "a", usage: late(), model: late(), conversation: late() }),
     () => ({ error: { text: late() } }),
     () => ({ error: late() }),
+    () => ({ text: "a", usage: { tokens: [late()] } }),
   ];
   for (const request of outcomes)
     await ask({ adapter: { name: "a", supports, request }, question: "Q" });
   // The agent does not start without what the adapter wanted to set.
-  for (const name of ["args", "env", "input", "cwd", "conversation"]) {
-    const prepare = () => ({ args: [], [name]: late() });
+  for (const more of [
+    ...["args", "env", "input", "cwd", "conversation"].map((name) => () => ({ [name]: late() })),
+    () => ({ env: { LIMITS: late() } }),
+    () => ({ args: ["a", late()] }),
+  ]) {
+    const prepare = () => ({ args: [], ...more() });
     const adapter = standInAdapter({ record }, { prepare });
     const { failure } = await ask({ adapter, question: "Q" });
     assert.deepEqual([failure.code, failure.agentState], ["other", "never-started"]);
@@ -799,6 +804,20 @@ test("a question with very many lines does not delay the result of a failure", a
     const { failure } = await ask({ adapter: quick, question });
     startClock();
     assert.equal(failure.agentError, agentError);
+  }
+});
+
+test("a line of a text can end in each usual way", async (t) => {
+  const { folder, record } = testFolder(t);
+  const file = join(folder, "rules");
+  const error = (text) => standInAdapter({ record }, { read: () => ({ error: { text } }) });
+  for (const end of ["\n", "\r\n", "\r"]) {
+    writeFileSync(file, `Be kind.${end}The code word is heron.${end}Be short.`);
+    const options = { question: "Q", instructions: [file] };
+    const repeated = await ask({ adapter: error("no: The code word is heron."), ...options });
+    assert.equal(repeated.failure.agentError, "");
+    const last = await ask({ adapter: error(`Be kind.${end}the reason${end}`), ...options });
+    assert.equal(last.failure.agentError, "the reason");
   }
 });
 

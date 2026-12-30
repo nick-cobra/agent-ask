@@ -197,6 +197,23 @@ test("a process that the table shows only after five seconds is asked first", as
   assert.deepEqual([signals, remaining], [expected, []]);
 });
 
+test("a failed look between the request and the force does not leave a process", async (t) => {
+  const now = performance.now.bind(performance);
+  let pause = 0;
+  t.mock.method(performance, "now", () => now() + pause);
+  const { signals, remaining } = await runWithTable(t, {
+    during: (pid) => row(pid, 1, pid) + row(999_999, pid, 999_999),
+    later: (pid, looks) => {
+      if (looks > 0) pause = 5_000;
+      if (looks < 2 || looks === 3) return null;
+      return looks < 5 ? row(999_999, 1, 999_999) : "";
+    },
+    exists: (pid) => pid === 999_999,
+  });
+  const expected = ["SIGTERM", "SIGKILL"].map((name) => [999_999, name]);
+  assert.deepEqual([signals, remaining], [expected, []]);
+});
+
 test("a process that is found at the last moment is still asked to end", async (t) => {
   for (const isNewEachTime of [false, true]) {
     const now = performance.now.bind(performance);

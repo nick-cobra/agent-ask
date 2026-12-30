@@ -14,12 +14,18 @@ import { isAlive, standInAdapter, testFolder, until } from "../test-support/stan
 test("a process that cannot be ended is reported in time", async (t) => {
   const { record, starts } = testFolder(t);
   const sent = [];
-  const onStart = () => t.mock.method(process, "kill", (pid, name) => name && sent.push(name));
+  let fail;
+  const onStart = () => {
+    t.mock.method(process, "kill", (pid, name) => name && sent.push(name));
+    return new Promise((_, reject) => (fail = () => reject(new Error("too late"))));
+  };
 
   const adapter = standInAdapter({ record, hang: true });
   const begin = Date.now();
   const result = await ask({ adapter, question: "Q", onStart, timeoutMs: 5_000 });
   assert.ok(Date.now() - begin < 5_000 + 10_000);
+  // An error of the caller after the return changes nothing, also when a process remains.
+  fail();
 
   const [{ pid }] = starts();
   t.mock.restoreAll();
@@ -79,20 +85,24 @@ test("a process of the search for the version is reported in every result", asyn
 });
 
 test("a process of the search for the version that has ended is not reported", async (t) => {
-  const { folder, record } = testFolder(t);
-  const childFile = join(folder, "child");
   const { kill } = process;
-  const signals = t.mock.method(process, "kill", (pid, name) => name || kill.call(process, pid, 0));
-  const adapter = standInAdapter({ record, output: "a", waitMs: 500 });
-  const { prepare } = adapter.program;
-  adapter.program.versionArguments = ["-e", versionWithChild(childFile)];
-  adapter.program.prepare = (call) => {
-    signals.mock.restore();
-    process.kill(Number(readFileSync(childFile, "utf8")), "SIGKILL");
-    return prepare(call);
+  t.mock.method(process, "kill", (pid, name) => name || kill.call(process, pid, 0));
+  const check = async (isRefused) => {
+    const { folder, record } = testFolder(t);
+    const childFile = join(folder, "child");
+    const adapter = standInAdapter({ record, output: "a" });
+    const { prepare } = adapter.program;
+    adapter.program.versionArguments = ["-e", versionWithChild(childFile)];
+    adapter.program.prepare = async (call) => {
+      const child = Number(readFileSync(childFile, "utf8"));
+      kill.call(process, child, "SIGKILL");
+      await until(() => !isAlive(child));
+      return isRefused ? { error: { text: "no" } } : prepare(call);
+    };
+    const { ok, remainingProcesses } = await ask({ adapter, question: "Q" });
+    assert.deepEqual([ok, remainingProcesses], [!isRefused, []]);
   };
-  const { ok, remainingProcesses } = await ask({ adapter, question: "Q" });
-  assert.deepEqual([ok, remainingProcesses], [true, []]);
+  await Promise.all([check(false), check(true)]);
 });
 
 test("the command names a process that could not be ended", async (t) => {
@@ -161,6 +171,26 @@ for (const [name, scenario, jumpAfter] of [
     assert.equal(sent[0], "SIGTERM");
   });
 }
+
+test("an error of the caller during the deletion still reaches the caller", async (t) => {
+  const { record } = testFolder(t);
+  const { rm } = fsPromises;
+  let fail;
+  t.mock.method(fsPromises, "rm", async (...args) => {
+    fail();
+    await new Promise((resolve) => setImmediate(resolve));
+    return rm(...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  const mistake = new Error("a mistake of the caller");
+  const onStart = () => new Promise((_, reject) => (fail = () => reject(mistake)));
+  const adapter = standInAdapter({ record, output: "a" });
+  await assert.rejects(ask({ adapter, question: "Q", onStart }), mistake);
+});
 
 test("a deletion that never ends does not hold the call", async (t) => {
   const { record } = testFolder(t);

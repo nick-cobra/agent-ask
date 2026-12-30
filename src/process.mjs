@@ -10,8 +10,9 @@ const LOOK_TIMEOUT_MS = 1_000;
 const FORCE_AFTER_MS = 5_000;
 const GIVE_UP_AFTER_MS = 5_500;
 // For what was not forced yet. With two short looks more, the end of the output, the reading
-// of it and the deletion of the folder, a call still returns within 10 seconds.
-const END_AFTER_MS = 6_500;
+// of it, the deletion of the folder and the check of the answer, a call still returns within
+// 10 seconds.
+const END_AFTER_MS = 5_800;
 const SHORT_LOOK_MS = 250;
 const POLL_MS = 50;
 const DRAIN_QUIET_MS = 50;
