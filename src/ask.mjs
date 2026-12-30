@@ -185,6 +185,9 @@ async function findAgent(program, { environment, cwd, signal, deadline }) {
   }
   // A cut output could hide the part that shows another version.
   const version = run.exitCode === 0 && !run.tooLarge ? readVersion(program, run.stdout) : null;
+  // Both can also happen after the end of the program.
+  if (signal?.aborted) return refused("cancelled", { remaining });
+  if (Date.now() >= versionDeadline) return refused("timed-out", { remaining });
   if (!version) {
     return refused("version-not-supported", { detail: "It could not be read.", remaining });
   }

@@ -71,7 +71,8 @@ function findPrivateText(text, secrets, { start = 0, limit = Infinity } = {}) {
     let last = null;
     for (let at = text.indexOf(form, first); at !== -1; at = text.indexOf(form, at + 1)) {
       if (performance.now() > end) return null;
-      if (last && at <= last.to) last.to = at + form.length;
+      // A short text is compared with a whole name later, so its place stays exact.
+      if (last && !isShort && at <= last.to) last.to = at + form.length;
       else found.push((last = { from: at, to: at + form.length, isShort }));
     }
     if (performance.now() > end) return null;

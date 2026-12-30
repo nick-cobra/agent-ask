@@ -217,7 +217,7 @@ export function checkValue(schema, value) {
   };
   const check = (node, item) => {
     // Asking for the time is slow, so it follows the amount of work.
-    work += typeof item === "string" ? item.length : 1;
+    work += typeof item === "string" ? 1 + item.length : 1;
     if (work > WORK_BETWEEN_LOOKS) {
       work = 0;
       isLate ||= performance.now() > end;

@@ -105,6 +105,15 @@ test("a right answer behind definitions that multiply the work is accepted", () 
   assert.equal(checkValue(chain, { a: "x" }), null);
 });
 
+test("empty texts behind a long chain of definitions count as work too", () => {
+  const $defs = { n30: { type: "string" } };
+  for (let index = 0; index < 30; index++) $defs[`n${index}`] = { $ref: `#/$defs/n${index + 1}` };
+  const list = { ...object({ a: { type: "array", items: { $ref: "#/$defs/n0" } } }), $defs };
+  const begin = performance.now();
+  checkValue(list, { a: Array(2_700_000).fill("") });
+  assert.ok(performance.now() - begin < 2_500);
+});
+
 test("a check that takes too long ends with a clear result", (t) => {
   let now = 0;
   t.mock.method(performance, "now", () => (now += 600));

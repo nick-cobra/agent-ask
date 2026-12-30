@@ -114,3 +114,26 @@ test("a start that fails with an event is a failure, or the end of the call", as
     if (code === "other") assert.match(result.failure.message, /could not be started: EMFILE/);
   }
 });
+
+test("a cancellation or the end of the time while the version is read is not lost", async (t) => {
+  const { record, wasStarted } = testFolder(t);
+  const now = Date.now.bind(Date);
+  for (const output of ["stand-in 1.0.0", null]) {
+    for (const code of ["cancelled", "timed-out"]) {
+      const control = new AbortController();
+      let later = 0;
+      t.mock.method(Date, "now", () => now() + later);
+      const adapter = standInAdapter({ record });
+      adapter.program.readVersion = () => {
+        if (code === "cancelled") control.abort();
+        // More than the search for the version may take, and less than the call.
+        else later = 25_000;
+        return output;
+      };
+      const { failure } = await ask({ adapter, question: "Q", signal: control.signal });
+      t.mock.restoreAll();
+      assert.deepEqual([failure.code, failure.agentState], [code, "never-started"]);
+    }
+  }
+  assert.equal(wasStarted(), false);
+});

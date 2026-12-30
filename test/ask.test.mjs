@@ -582,7 +582,7 @@ test("over HTTP, an answer after the time is over does not count", async () => {
 
 test("a question that is also a name in a refused schema is not in the message", async (t) => {
   const { record } = testFolder(t);
-  for (const name of ["privateField", "acct"]) {
+  for (const name of ["privateField", "acct", "::"]) {
     const wrong = { ...schema, properties: { [name]: { format: "date" } }, required: [name] };
     const adapter = standInAdapter({ record });
     const { failure } = await ask({ adapter, question: name, schema: wrong });
