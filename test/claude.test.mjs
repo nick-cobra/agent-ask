@@ -9,7 +9,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { delimiter, join, relative } from "node:path";
+import { delimiter, join } from "node:path";
 import { beforeEach, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { adapters, ask } from "../src/index.mjs";
@@ -197,15 +197,29 @@ test("the settings folder of the caller is passed on, an API key only on request
   );
 });
 
-test("the settings folder is the one from the beginning of the call", async (t) => {
-  const { folder, starts } = setUp(t);
-  const pending = ["one", "two"].map((name) => {
-    process.env.CLAUDE_CONFIG_DIR = relative(process.cwd(), join(folder, name));
-    return ask({ adapter: claude, question: name });
-  });
-  await Promise.all(pending);
-  for (const { settings, question } of starts()) {
-    assert.equal(settings, join(folder, question.includes("one") ? "one" : "two"));
+test("a settings folder without a full path is refused", async (t) => {
+  const { starts } = setUp(t);
+  for (const path of ["settings", "./settings", ""]) {
+    process.env.CLAUDE_CONFIG_DIR = path;
+    const { failure } = await ask({ adapter: claude, question: "Q" });
+    assert.equal(failure.code, "option-not-supported");
+    assert.ok(failure.agentError.includes(`"${path}"`), failure.agentError);
+  }
+  assert.deepEqual(starts(), []);
+});
+
+test("a kept folder with a file in it is refused", async (t) => {
+  const { home, starts } = setUp(t);
+  const call = { adapter: claude, question: "Is it?", keep: true };
+  await ask(call);
+  const kept = join(home, ".agent-ask", "claude");
+  writeFileSync(join(kept, ".DS_Store"), "");
+  assert.equal((await ask(call)).ok, true);
+  writeFileSync(join(kept, "note.txt"), "");
+  for (const more of [{}, { conversation: ID, keep: undefined }]) {
+    const { failure } = await ask({ ...call, ...more });
+    assert.deepEqual([failure.code, failure.agentState], ["other", "never-started"]);
+    assert.match(failure.agentError, /must be empty: .*\.agent-ask\/claude$/);
   }
   assert.equal(starts().length, 2);
 });
@@ -382,5 +396,15 @@ test("an answer that the limit of the output has cut is too long", () => {
   assert.equal(cut({ type: "text", text }), "answer-too-large");
   assert.equal(cut(tool("StructuredOutput")), "answer-too-large");
   assert.equal(cut({ type: "text", text }, false), undefined);
+  // The result can begin with its type or, as in real runs, with another field.
+  const { type, ...rest } = answered.at(-1);
+  for (const result of [
+    { type, ...rest },
+    { duration_api_ms: 1, ...rest, type },
+  ]) {
+    const stdout = `${JSON.stringify(says("Yes."))}\n${JSON.stringify(result).slice(0, -40)}`;
+    const run = { stdout, stderr: "", exitCode: null, tooLarge: true };
+    assert.equal(claude.program.read(run).error.code, "answer-too-large");
+  }
   assert.equal(cut(tool("Read")), undefined);
 });

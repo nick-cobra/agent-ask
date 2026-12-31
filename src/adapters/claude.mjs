@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { readdir } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, join } from "node:path";
 import {
   copyImages,
   createFolder,
@@ -51,14 +52,29 @@ function conversationOptions(call) {
   return { args: ["--session-id", conversation], conversation };
 }
 
+// Claude starts in another folder, where such a path would mean something else.
+function wrongSettings({ callerEnvironment: { CLAUDE_CONFIG_DIR: settings } }) {
+  if (settings === undefined || isAbsolute(settings)) return null;
+  const text = `CLAUDE_CONFIG_DIR must be a full path, but it is "${settings}"`;
+  return { error: { code: "option-not-supported", text } };
+}
+
+/** Claude can read its working folder, so nothing that the caller did not give may be there. */
+async function checkEmpty(folder) {
+  // The Finder of macOS leaves this file in every folder that it shows.
+  const names = (await readdir(folder)).filter((name) => name !== ".DS_Store");
+  if (names.length > 0) throw new Error(`This folder must be empty: ${folder}`);
+}
+
 async function prepare(call) {
-  const wrong = wrongConversation(call);
+  const wrong = wrongConversation(call) ?? wrongSettings(call);
   if (wrong) return wrong;
   const { HOME: home = homedir(), CLAUDE_CONFIG_DIR: settings } = call.callerEnvironment;
   // Claude finds a conversation only from the folder in which it began.
   const cwd = call.keep ? join(home, ".agent-ask", "claude") : join(call.privateFolder, "empty");
   if (call.keep) await createKeptFolder(home, cwd);
   else await createFolder(cwd);
+  await checkEmpty(cwd);
   const { args: conversationArgs, conversation } = conversationOptions(call);
   const args = ["--print", "--output-format", "stream-json", "--verbose", ...limits];
   args.push(...conversationArgs);
@@ -75,9 +91,7 @@ async function prepare(call) {
   if (call.model) args.push("--model", call.model);
   if (call.effort) args.push("--effort", call.effort);
 
-  // Claude starts in another folder, where a relative path would mean something else.
-  const path = settings && !isAbsolute(settings) ? resolve(settings) : settings;
-  const env = path ? { CLAUDE_CONFIG_DIR: path } : {};
+  const env = settings === undefined ? {} : { CLAUDE_CONFIG_DIR: settings };
   return { args, cwd, env, input, conversation };
 }
 
@@ -121,9 +135,11 @@ function read({ stdout, stderr, exitCode, tooLarge }) {
   }
   const line = cutLine({ stdout, tooLarge });
   // With a schema, the answer is the input of this tool.
-  if (
-    /^\{"type":"assistant",.*("content":\[\{"type":"text"|"name":"StructuredOutput")/.test(line)
-  ) {
+  const isAnswer =
+    /^\{"type":"assistant",.*("content":\[\{"type":"text"|"name":"StructuredOutput")/.test(line);
+  // The result repeats the answer. It is the only event that can begin without its type.
+  const isResult = line !== "" && !/^\{"type":"(?!result")/.test(line);
+  if (isAnswer || isResult) {
     outcome.error = { code: "answer-too-large", text: "" };
   }
   return outcome;
