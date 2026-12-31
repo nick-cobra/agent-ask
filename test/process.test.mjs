@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import childProcess, { spawn } from "node:child_process";
+import childProcess, { spawn, spawnSync } from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import {
   chmodSync,
@@ -71,15 +71,18 @@ describe("the end of the agent and of its escaped child", { concurrency: true },
     test(`after ${name} to the command`, async (t) => {
       // Nothing stays when the test fails. This reads the record before the folder is deleted.
       let child;
-      let known = () => [];
+      let open = () => [];
       t.after(() => {
-        const [start] = known();
-        for (const number of [child?.pid, start?.pid, start?.child]) {
-          if (number && isAlive(number)) process.kill(number, "SIGKILL");
-        }
+        child?.kill("SIGKILL");
+        for (const pid of open()) if (isStandIn(pid)) process.kill(pid, "SIGKILL");
       });
       const { folder, record, starts } = testFolder(t);
-      known = starts;
+      // The number of an ended process can belong to another one: look at its arguments.
+      const isStandIn = (pid) =>
+        spawnSync("ps", ["-ww", "-o", "command=", "-p", String(pid)], {
+          encoding: "utf8",
+        }).stdout.includes(record);
+      open = () => starts().flatMap((start) => [start.pid, start.child]);
       const scenario = JSON.stringify({ record, escape: true, hang: true });
       const helper = new URL("../test-support/stand-in.mjs", import.meta.url).href;
       const adapterFile = join(folder, "adapter.mjs");
@@ -101,6 +104,7 @@ describe("the end of the agent and of its escaped child", { concurrency: true },
       assert.ok(Date.now() - begin < LIMIT_MS);
       assert.equal(errorOutput, "agent-ask: cancelled: The call was cancelled.\n");
       assertAllEnded(start);
+      open = () => [];
     });
   }
 });

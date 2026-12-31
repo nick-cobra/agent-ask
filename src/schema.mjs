@@ -187,7 +187,11 @@ export function checkSchema(schema) {
     if (!isLimited && ![...KINDS, "anyOf"].some((key) => has(node, key))) {
       return wrong('"type" is missing');
     }
-    if (types.includes("array") && !has(node, "items")) return wrong('"items" is missing');
+    // An empty list has no items, and a fixed value has only its own.
+    const isClosed = node.maxItems === 0 || has(node, "enum") || has(node, "const");
+    if (types.includes("array") && !has(node, "items") && !isClosed) {
+      return wrong('"items" is missing');
+    }
     return null;
   };
 

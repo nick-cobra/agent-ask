@@ -59,7 +59,7 @@ Use `callerEnvironment` instead of `process.env` to find the agent's own setting
 
 When the agent cannot be asked, for example because nobody is signed in, `prepare` returns only `error: { code, text }`. An error that it throws, or a start that is not valid, has the same effect without a code. The agent is then not started. The caller gets this `text` in `agentError`. The same rule about private text applies as for `error.text` below.
 
-`read` gets `stdout`, `stderr`, `exitCode`, `exitSignal` and `call`. The agent may have failed or been stopped, so the output can be incomplete. A stopped agent is first asked to end, and what it still prints then is included. `read` returns, or promises within half a second:
+`read` gets `stdout`, `stderr`, `exitCode`, `exitSignal`, `tooLarge` and `call`. The agent may have failed or been stopped, so the output can be incomplete. A stopped agent is first asked to end, and what it still prints then is included. When `tooLarge` is true, the agent printed more than 64 MB, and the end of its output is missing. `read` returns, or promises within half a second:
 
 | Field          | Meaning                                              |
 | -------------- | ---------------------------------------------------- |
@@ -73,7 +73,7 @@ Half a second is the limit for a promise. A reader that works without a pause ca
 
 All of this is plain data. A property must not give a new value each time it is read, and nothing in it may be a promise.
 
-`error.code` is `signed-out`, `limit-reached`, `model-not-available` or `conversation-not-found`. Without a code, the failure is `other`. An exit code other than 0 is always a failure, also when `read` returns no `error`. The core gives the last line of `error.text` to the caller. When this line contains the question or other private text, the caller gets nothing of it.
+`error.code` is `signed-out`, `limit-reached`, `model-not-available` or `conversation-not-found`. When `tooLarge` is true and the missing end belongs to the answer, it is `answer-too-large`. Without a code, the failure is `other`. An exit code other than 0 is always a failure, also when `read` returns no `error`. The core gives the last line of `error.text` to the caller. When this line contains the question or other private text, the caller gets nothing of it.
 
 ## An agent without a local program
 

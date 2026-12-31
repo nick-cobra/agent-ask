@@ -119,6 +119,9 @@ export default { name: "a", supports, request: () => ({ error: { text: "\\u001b[
     JSON.parse(run(["--adapter", adapter, "--json", "Q"]).stdout).failure.agentError,
     "\u001b[2Jred\u009b1m",
   );
+  // In this form, the text is the question.
+  const question = "\\u001b[2Jred\\u009b1m";
+  assert.doesNotMatch(run(["--adapter", adapter, question]).stderr, /2Jred/);
 });
 
 test("a signal ends the command also while the adapter is loaded", async (t) => {

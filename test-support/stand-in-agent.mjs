@@ -52,15 +52,20 @@ if (scenario.groupChild) {
 if (scenario.escape) {
   // The middle process starts a child in a group of its own and then ends, so
   // the child has lost its parent. The child ignores the first request to end.
+  // Its arguments name the record, so that a test can know it again.
   const child = "process.on('SIGTERM',()=>{});process.on('SIGHUP',()=>{});setInterval(()=>{},1000)";
   const middle = `
     const { spawn } = require("node:child_process");
-    const child = spawn(process.execPath, ["-e", ${JSON.stringify(child)}], { detached: true, stdio: ["ignore", process.argv[1] === "holds-output" ? 3 : "ignore", "ignore"] });
+    const child = spawn(process.execPath, ["-e", ${JSON.stringify(child)}, process.argv[2]], { detached: true, stdio: ["ignore", process.argv[1] === "holds-output" ? 3 : "ignore", "ignore"] });
     console.log(child.pid);
     setTimeout(() => process.exit(), 1200);`;
-  const middleProcess = spawn(process.execPath, ["-e", middle, String(scenario.escape)], {
-    stdio: ["ignore", "pipe", "ignore", 1],
-  });
+  const middleProcess = spawn(
+    process.execPath,
+    ["-e", middle, String(scenario.escape), scenario.record],
+    {
+      stdio: ["ignore", "pipe", "ignore", 1],
+    },
+  );
   record.child = await new Promise((resolve) => {
     middleProcess.stdout.once("data", (data) => resolve(Number(data)));
   });
@@ -69,12 +74,12 @@ if (scenario.escape) {
 appendFileSync(scenario.record, `${JSON.stringify(record)}\n`);
 
 if (scenario.conversation) process.stdout.write(`conversation ${scenario.conversation}\n`);
-if (scenario.output !== undefined) process.stdout.write(scenario.output);
-if (scenario.cutCharacter) process.stdout.write(Buffer.from([0xe2, 0x82]));
-if (scenario.outputBytes) process.stdout.write("a".repeat(scenario.outputBytes));
 if (scenario.logBytes) {
   process.stdout.write(`${"n".repeat(999)}\n`.repeat(Math.ceil(scenario.logBytes / 1_000)));
 }
+if (scenario.output !== undefined) process.stdout.write(scenario.output);
+if (scenario.cutCharacter) process.stdout.write(Buffer.from([0xe2, 0x82]));
+if (scenario.outputBytes) process.stdout.write("a".repeat(scenario.outputBytes));
 if (scenario.errorBytes) process.stderr.write(`${"e".repeat(scenario.errorBytes)}\n`);
 if (scenario.errorOutput) process.stderr.write(scenario.errorOutput);
 if (scenario.errorTail) process.stderr.write("x".repeat(scenario.errorTail));

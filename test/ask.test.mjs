@@ -1086,6 +1086,25 @@ test("a long log that the adapter cannot read is not called a long answer", asyn
   }
 });
 
+test("an adapter can say that the limit has cut a long answer after a long log", async (t) => {
+  const { record } = testFolder(t);
+  const start = '{"answer":"';
+  const read = ({ stdout, tooLarge }) => {
+    const isAnswer = tooLarge && stdout.slice(stdout.lastIndexOf("\n") + 1).startsWith(start);
+    return { text: "", error: isAnswer ? { code: "answer-too-large" } : undefined };
+  };
+  // Less than 8 MB of the answer are left.
+  const logBytes = 60_000_000;
+  for (const [scenario, code] of [
+    [{ logBytes, output: start, outputBytes: 9_000_000 }, "answer-too-large"],
+    [{ logBytes: logBytes + 9_000_000 }, "other"],
+  ]) {
+    const adapter = standInAdapter({ record, ...scenario }, { read });
+    const { failure } = await ask({ adapter, question: "Q" });
+    assert.equal(failure.code, code);
+  }
+});
+
 test("over HTTP, onStart runs after the request began, and its error ends the request", async () => {
   const { supports } = standInAdapter({});
   const steps = [];

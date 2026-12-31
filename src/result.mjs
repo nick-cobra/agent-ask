@@ -24,6 +24,14 @@ export function failureText({ code, message, agentError }) {
   return agentError ? `${first}\nThe agent said: ${agentError}` : first;
 }
 
+/** For the command: the text of an agent must not control the terminal. */
+export function withoutControl(text) {
+  return text.replace(
+    /[\0-\x1f\x7f-\x9f]/g,
+    (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+}
+
 /**
  * `detail` is text of the library or of the caller's schema, never of the agent. It is
  * left out when it is private, and so is the error of the agent. Each can also become
@@ -38,7 +46,10 @@ export function failure(
   const print = (message, error) => failureText({ code, message, agentError: error });
   const isHidden = detail && isPrivate(print(complete), print(fixed));
   const message = isHidden ? fixed : complete;
-  const isErrorHidden = agentError && isPrivate(print(message, agentError), print(message, " "));
+  // The command prints it in another way than "--json".
+  const isErrorHidden = [agentError, withoutControl(agentError)].some(
+    (error) => error && isPrivate(print(message, error), print(message, " ")),
+  );
   return {
     code,
     agentState,

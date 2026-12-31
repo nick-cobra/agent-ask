@@ -6,7 +6,7 @@ import { WrongUse } from "./adapter.mjs";
 import { readTextFile } from "./file.mjs";
 import { MAX_QUESTION_BYTES } from "./ask.mjs";
 import { ask, version } from "./index.mjs";
-import { failureText } from "./result.mjs";
+import { failureText, withoutControl } from "./result.mjs";
 
 const HELP = `agent-ask: ask an AI coding agent for an opinion, without letting it change anything.
 
@@ -137,14 +137,6 @@ async function readCall(values, positionals, { stdin, signal }) {
     passEnv: values["pass-env"],
     signal,
   };
-}
-
-/** The text of an agent must not control the terminal. */
-function withoutControl(text) {
-  return text.replace(
-    /[\0-\x1f\x7f-\x9f]/g,
-    (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`,
-  );
 }
 
 function printRemains({ remainingProcesses, remainingFolder }) {

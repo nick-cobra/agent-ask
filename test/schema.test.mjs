@@ -67,6 +67,13 @@ test("each accepted keyword can stand alone", () => {
     assert.match(checkSchema(object({ a: node })), /"type" is missing/);
   }
   assert.match(checkSchema(object({ a: { type: "array" } })), /"items" is missing/);
+  assert.match(checkSchema(object({ a: { type: "array", maxItems: 1 } })), /"items" is missing/);
+  for (const more of [{ maxItems: 0 }, { const: [] }, { enum: [[], [1]] }]) {
+    const closed = object({ a: { type: "array", ...more } });
+    assert.equal(checkSchema(closed), null);
+    assert.equal(checkValue(closed, { a: [] }), null);
+    assert.notEqual(checkValue(closed, { a: [{ any: 1 }] }), null);
+  }
   assert.match(checkSchema(object({ a: { type: "array", items: {} } })), /"type" is missing/);
 });
 
@@ -446,6 +453,15 @@ test("no pattern starts after the time is over", (t) => {
   const steps = object({ a: { pattern: "^slow" }, b: { anyOf: [{ pattern: "^slow" }] } });
   later = 0;
   assert.match(checkValue(steps, { a: "slow", b: "slow" }), /too much work/);
+});
+
+test("a list that must be empty is asked for and accepted", async (t) => {
+  const { record } = testFolder(t);
+  const adapter = standInAdapter({ record, output: '{"a":[]}' });
+  const schema = object({ a: { type: "array", maxItems: 0 } });
+  const { failure, answer } = await ask({ adapter, question: "Q", schema });
+  assert.equal(failure, null);
+  assert.deepEqual(answer, { a: [] });
 });
 
 test("every schema on the way through anyOf must fit", () => {

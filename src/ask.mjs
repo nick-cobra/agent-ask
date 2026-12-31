@@ -520,10 +520,12 @@ export async function ask(input) {
 /** Decides whether the text of an agent is an answer. */
 function judge({ code, outcome }, { text, cut, options }) {
   if (code === "output-too-large") {
-    // Without a long answer, only the notes of the agent were too long. When the adapter
-    // cannot read what the limit has cut, the last line shows which of them it was.
+    // Without a long answer, only the notes of the agent were too long. An adapter can say
+    // that the limit has cut the answer. For one that cannot read the rest, the last line
+    // shows it.
     const lastLine = () => outcome.text.slice(outcome.text.lastIndexOf("\n") + 1);
-    return cut && (!outcome.unread || Buffer.byteLength(lastLine()) > MAX_ANSWER_BYTES)
+    const isCut = cut && (!outcome.unread || Buffer.byteLength(lastLine()) > MAX_ANSWER_BYTES);
+    return isCut || outcome.error?.code === "answer-too-large"
       ? { code: "answer-too-large" }
       : { code: "other", detail: "It printed more than 64 MB." };
   }
