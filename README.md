@@ -15,14 +15,14 @@ You need macOS, Node.js 22 or later, and at least one of the two agents, signed 
 **For yourself**, as a command that works in every folder:
 
 ```sh
-npm install --global github:nick-cobra/agent-ask#v0.1.0
+npm install --global github:nick-cobra/agent-ask#v0.1.1
 agent-ask --agent codex "What is a monad? One sentence."
 ```
 
 **For a project**, with a fixed version for everybody who works on it:
 
 ```sh
-npm install --save-dev github:nick-cobra/agent-ask#v0.1.0
+npm install --save-dev github:nick-cobra/agent-ask#v0.1.1
 npx agent-ask --agent claude --folder src "Which file here is the hardest to understand?"
 ```
 
@@ -79,7 +79,7 @@ else console.error(result.failure.code, result.failure.message);
 | `ok`                 | true for an answer                                                              |
 | `answer`             | the text, or the JSON value when there is a schema                              |
 | `failure`            | after a failure: `code`, `message`, `agentState`, `agentError`, `uncheckedText` |
-| `answeredModel`      | the model that answered, or `not reported`                                      |
+| `answeredModel`      | the model that answered, `a, b` when two did, or `not reported`                 |
 | `agentVersion`       | the version of the agent                                                        |
 | `usage`              | what the agent says about its use, unchanged                                    |
 | `conversation`       | the ID of a kept conversation                                                   |

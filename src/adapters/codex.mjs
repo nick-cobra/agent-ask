@@ -3,6 +3,7 @@ import { readlink, realpath, stat, symlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
+  checkEmpty,
   copyImages,
   createFolder,
   createKeptFolder,
@@ -144,6 +145,7 @@ async function prepare(call) {
   // Codex goes back to this folder when a conversation is continued, so it must stay.
   const cwd = join(base, "work");
   await createFolder(cwd);
+  await checkEmpty(cwd);
   const images = call.images.length > 0 ? (await copyImages(call)).copies : [];
   const args = ["exec", ...(call.conversation ? ["resume"] : [])];
   // Codex would take a text directly after an image as one more image.

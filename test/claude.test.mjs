@@ -276,7 +276,11 @@ describe("the model", () => {
     ["claude-opus-5", [says("a", "claude-opus-5-6")], false],
     ["opus", [says("a", "claude-opusx-5")], false],
     ["opus", [says("a", "claude-haiku-4-5")], false],
-    ["opus", [says("a", "claude-haiku-4-5"), says("b", "claude-opus-5-6")], true],
+    // One of the two wrote the answer, so the call has no single model.
+    ["opus", [says("a", "claude-haiku-4-5"), says("b", "claude-opus-5-6")], false],
+    ["claude-opus-5-6", [says("a", "claude-haiku-4-5"), says("b", "claude-opus-5-6")], false],
+    ["opus", [says("a", "claude-opus-5-5"), says("b", "claude-opus-5-6")], false],
+    ["opus", [says("a", "claude-opus-5-6"), says("b", "claude-opus-5-6")], true],
     ["opus", [says("a", "claude-opus-5-6"), says("b", "claude-haiku-4-5")], false],
     ["opus", [says("a", "claude-opus-5-6"), says("b", "claude-haiku-4-5", sub)], true],
     ["opus", [says("a", "claude-opus-5-6"), says("b", "<synthetic>")], true],
@@ -293,13 +297,36 @@ describe("the model", () => {
   }
 });
 
+test("every model that answered is named once, also without a requested one", async (t) => {
+  const [first, last] = ["claude-haiku-4-5", "claude-opus-5-6"];
+  const answer = says("", first);
+  answer.message.content = [{ type: "tool_use", name: "StructuredOutput", input: { a: 1 } }];
+  const result = { ...answered.at(-1), result: "", structured_output: { a: 1 } };
+  setUp(t, { events: [answer, says("Done.", last), says("Bye.", first), result] });
+  const schema = {
+    type: "object",
+    properties: { a: { type: "integer" } },
+    required: ["a"],
+    additionalProperties: false,
+  };
+  const call = { adapter: claude, question: "Q", schema };
+  const free = await ask(call);
+  assert.deepEqual([free.answer, free.answeredModel], [{ a: 1 }, `${first}, ${last}`]);
+  for (const model of [last, "opus", first, "haiku"]) {
+    const { failure, answeredModel } = await ask({ ...call, model });
+    assert.deepEqual([failure?.code, answeredModel], ["model-not-available", `${first}, ${last}`]);
+  }
+});
+
 test("the usage names every model that worked on the call", async (t) => {
   const modelUsage = {
     "claude-opus-5-6": { inputTokens: 5 },
     "claude-haiku-4-5": { inputTokens: 1 },
   };
   const result = { ...answered.at(-1), modelUsage };
-  setUp(t, { events: [says("a", "claude-haiku-4-5"), says("b", "claude-opus-5-6"), result] });
+  const sub = { parent_tool_use_id: "toolu_1" };
+  const events = [says("a", "claude-haiku-4-5", sub), says("b", "claude-opus-5-6"), result];
+  setUp(t, { events });
   const { ok, usage } = await ask({ adapter: claude, question: "Q", model: "opus" });
   assert.equal(ok, true);
   assert.deepEqual(Object.keys(usage.modelUsage), ["claude-opus-5-6", "claude-haiku-4-5"]);

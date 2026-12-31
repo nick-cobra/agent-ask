@@ -13,7 +13,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { beforeEach, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { adapters, ask } from "../src/index.mjs";
@@ -170,6 +170,24 @@ test("a kept conversation is continued with the same limits", async (t) => {
     assert.equal(start.mode, 0o700);
   }
   assert.equal(statSync(join(home, ".agent-ask")).mode & 0o777, 0o700);
+});
+
+test("a kept working folder with a file in it is refused", async (t) => {
+  const { starts } = setUp(t);
+  const call = { adapter: codex, question: "Q", keep: true };
+  const { conversation } = await ask(call);
+  const work = join(dirname(starts()[0].home), "work");
+  const file = join(work, ".left-behind");
+  writeFileSync(file, "private");
+  for (const more of [{}, { conversation }]) {
+    const { failure } = await ask({ ...call, ...more });
+    assert.deepEqual([failure?.code, failure?.agentState], ["other", "never-started"]);
+    assert.match(failure.agentError, /must be empty, but it has \.left-behind: .*work$/);
+  }
+  assert.equal(starts().length, 1);
+  assert.equal(readFileSync(file, "utf8"), "private");
+  rmSync(file);
+  assert.equal((await ask({ ...call, conversation })).ok, true);
 });
 
 test("a conversation without a known form is not passed on", async (t) => {

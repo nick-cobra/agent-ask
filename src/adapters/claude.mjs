@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import {
+  checkEmpty,
   copyImages,
   createFolder,
   createKeptFolder,
@@ -17,6 +17,7 @@ const TESTED_VERSION = "2.1.337";
 
 const READ_TOOLS = ["Read", "Grep", "Glob"];
 const SHORT_NAMES = ["haiku", "sonnet", "opus", "fable"];
+const MODEL_SEPARATOR = ", ";
 
 const FAILURES = [
   ["signed-out", /not logged in|please run \/login|invalid api key|failed to authenticate/i],
@@ -61,13 +62,6 @@ function wrongSettings({ callerEnvironment: { CLAUDE_CONFIG_DIR: settings } }) {
   return { error: { code: "option-not-supported", text } };
 }
 
-/** Claude can read its working folder, so nothing that the caller did not give may be there. */
-async function checkEmpty(folder) {
-  // The name helps with a hidden file, such as .DS_Store from the Finder of macOS.
-  const [name] = await readdir(folder);
-  if (name) throw new Error(`This folder must be empty, but it has ${name}: ${folder}`);
-}
-
 async function prepare(call) {
   const wrong = wrongConversation(call) ?? wrongSettings(call);
   if (wrong) return wrong;
@@ -110,17 +104,20 @@ function readEvents(output) {
 
 function read({ stdout, stderr, exitCode, tooLarge }) {
   const outcome = { text: "" };
+  const models = new Set();
   let result;
   for (const event of readEvents(stdout)) {
     if (event.type === "assistant" && !event.parent_tool_use_id) {
       const { model, content } = event.message;
       // Claude writes its own error texts under a name in angle brackets, or under none.
-      if (model && !model.startsWith("<")) outcome.model = model;
+      if (model && !model.startsWith("<")) models.add(model);
       const text = content.filter(({ type }) => type === "text").map((part) => part.text);
       if (text.length > 0) outcome.text = text.join("");
     }
     if (event.type === "result") result = event;
   }
+  // Each of them can have written the answer, so the call has a single model only with one.
+  if (models.size > 0) outcome.model = [...models].join(MODEL_SEPARATOR);
   if (result) {
     outcome.conversation = result.session_id;
     // The second one names every model that worked on the call.
@@ -166,7 +163,9 @@ export default {
     reportsModel: true,
   },
   isAlias: (requested, reported) =>
-    SHORT_NAMES.includes(requested) && reported.startsWith(`claude-${requested}-`),
+    SHORT_NAMES.includes(requested) &&
+    reported.startsWith(`claude-${requested}-`) &&
+    !reported.includes(MODEL_SEPARATOR),
   program: {
     command: "claude",
     systems: ["darwin"],
