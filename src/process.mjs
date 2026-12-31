@@ -98,11 +98,8 @@ function send(pid, name) {
   }
 }
 
-/** Also true for the number of a group that still has a member. */
-export const isLeft = (pid) => exists(pid) || exists(-pid);
-
-/** The system can refuse a signal to a process that is alive. */
-function exists(pid) {
+/** Says whether a process, or with a number below zero a group, is still there. */
+export function exists(pid) {
   try {
     process.kill(pid, 0);
     return true;
@@ -195,7 +192,8 @@ class Family {
 }
 
 /**
- * Ends the whole family. Returns the process numbers that are still there. Each process is
+ * Ends the whole family. Returns the process numbers that are still there, below zero for
+ * a group whose members are not known. Each process is
  * first asked and later forced. Looks can fail, and the caller can hold this process at any
  * moment. So there are a few more rounds after the time, but the call must also end: a
  * process that is found too late can remain, and is then in the result.
@@ -220,7 +218,7 @@ async function endFamily(family) {
       ? time >= GIVE_UP_AFTER_MS
       : lateRounds >= 3 && time >= END_AFTER_MS;
     // The table can still show a process that has ended since then, also the agent.
-    if (isOver) return [...new Set(left.filter(exists).map(Math.abs))];
+    if (isOver) return left.filter(exists);
     const isLate = time >= FORCE_AFTER_MS;
     if (isLate) lateRounds++;
     for (const pid of targets) {
@@ -264,7 +262,8 @@ function collectEnd(stream, limit) {
     // The first line can be cut, and a part of a private text would not be recognised.
     // One byte more shows whether the limit is exactly at the start of a line.
     const text = kept.subarray(-(limit + 1)).toString("utf8");
-    return text.includes("\n") ? text.slice(text.indexOf("\n") + 1) : "";
+    const end = /\r?\n|\r/.exec(text);
+    return end ? text.slice(end.index + end[0].length) : "";
   };
 }
 

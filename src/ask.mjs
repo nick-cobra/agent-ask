@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkAdapter, WrongUse } from "./adapter.mjs";
 import { readTextFile } from "./file.mjs";
-import { fileIdentity, findProgram, isLeft, runProgram } from "./process.mjs";
+import { exists, fileIdentity, findProgram, runProgram } from "./process.mjs";
 import { failure, failureCodes, lastErrorLine, privacyCheck } from "./result.mjs";
 import { checkSchema, checkValue, readSchema } from "./schema.mjs";
 
@@ -287,8 +287,12 @@ function findPromises(value) {
   const found = new Set([value]);
   for (const item of found) {
     if (typeof item !== "object" || !item || ArrayBuffer.isView(item)) continue;
-    if (typeof item.then === "function") promises.push(item);
-    else for (const inner of Object.values(item)) found.add(inner);
+    try {
+      if (typeof item.then === "function") promises.push(item);
+      else for (const inner of Object.values(item)) found.add(inner);
+    } catch {
+      // A property that cannot be read is found again when its value is needed.
+    }
   }
   return promises;
 }
@@ -319,7 +323,12 @@ async function readOutcome(program, run, call) {
   try {
     // Everything is there already, so this must not hold the call.
     const { value: outcome, code } = await withinCall(
-      (async () => program.read({ ...run, call }))(),
+      (async () => {
+        const answer = await program.read({ ...run, call });
+        // It can come too late for the call.
+        ignoreFailures(answer);
+        return answer;
+      })(),
       { deadline: performance.now() + READ_TIMEOUT_MS },
     );
     if (code) return { ...unread(), late: true };
@@ -350,7 +359,6 @@ function limitText(text) {
 /** Asks one question. Resolves with a result, also when the agent fails. */
 export async function ask(input) {
   const options = readOptions(input);
-  const deadline = performance.now() + options.timeoutMs;
   const { adapter, signal } = options;
   // Read before the first wait, because the caller can change its environment then.
   const callerEnvironment = { ...process.env };
@@ -451,6 +459,7 @@ export async function ask(input) {
   const caller = watchCaller(options);
   try {
     const start = adapter.program ? askProgram : askRemote;
+    const deadline = performance.now() + options.timeoutMs;
     run = await start(adapter, call, { environment, deadline, ...caller });
   } finally {
     result.remainingFolder = await deleteFolder(privateFolder);
@@ -459,7 +468,8 @@ export async function ask(input) {
   if (caller.mistake) throw caller.mistake.error;
   result.agentVersion = run.version ?? null;
   // A process, for example of the search for the version, can have ended in the meantime.
-  result.remainingProcesses = (run.remaining ?? []).filter(isLeft);
+  const remaining = (run.remaining ?? []).filter(exists);
+  result.remainingProcesses = [...new Set(remaining.map(Math.abs))];
   if (run.agentState === "never-started") {
     return fail(run.code, {
       detail: run.detail,

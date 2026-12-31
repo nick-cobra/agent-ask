@@ -105,6 +105,37 @@ test("a process of the search for the version that has ended is not reported", a
   await Promise.all([check(false), check(true)]);
 });
 
+test("only the rest of a group is reported when its first process has ended", async (t) => {
+  const { folder, record } = testFolder(t);
+  const childFile = join(folder, "child");
+  const { kill } = process;
+  t.mock.method(process, "kill", (pid, name) => name || kill.call(process, pid, 0));
+  // The first process of a group of its own, with a child in this group.
+  const version = `
+    const child = require("node:child_process").spawn("/bin/sh", ["-c", "sleep 60 & wait"],
+      { stdio: "ignore", detached: true });
+    require("node:fs").writeFileSync(${JSON.stringify(childFile)}, String(child.pid));
+    setTimeout(() => {
+      console.log("stand-in 1.0.0");
+      process.exit();
+    }, 1_500);`;
+  const adapter = standInAdapter({ record, output: "a" }, { versionArguments: ["-e", version] });
+  const { prepare } = standInAdapter({ record, output: "a" }).program;
+  let first;
+  adapter.program.prepare = async (call) => {
+    first = Number(readFileSync(childFile, "utf8"));
+    kill.call(process, first, "SIGKILL");
+    await until(() => !isAlive(first));
+    return prepare(call);
+  };
+  const { remainingProcesses } = await ask({ adapter, question: "Q" });
+  assert.equal(remainingProcesses.length, 1);
+  assert.notEqual(remainingProcesses[0], first);
+  t.mock.restoreAll();
+  assert.ok(isAlive(remainingProcesses[0]));
+  process.kill(-first, "SIGKILL");
+});
+
 test("the command names a process that could not be ended", async (t) => {
   const { folder, record } = testFolder(t);
   const childFile = join(folder, "child");

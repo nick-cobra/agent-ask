@@ -370,19 +370,31 @@ test("output over the limit is noticed also when it arrives after the end", asyn
 
 test("a complete last line at the limit of the error output is kept", async () => {
   const limit = 1024 * 1024;
-  const run = async (spaces) => {
-    const code = `process.stderr.write("earlier\\nthe reason" + " ".repeat(${spaces}))`;
+  const run = async (code) => {
     const { stderr } = await runProgram({
       command: process.execPath,
-      args: ["-e", code],
+      args: ["-e", `process.stderr.write(${code})`],
       cwd: process.cwd(),
       env: {},
       input: "",
       deadline: performance.now() + 10_000,
-      outputLimit: 2 * limit,
+      outputLimit: 3 * limit,
     });
     return stderr.trim();
   };
   const spaces = limit - "the reason".length;
-  assert.deepEqual(await Promise.all([run(spaces), run(spaces + 1)]), ["the reason", ""]);
+  const cases = [
+    [`"earlier\\nthe reason" + " ".repeat(${spaces})`, "the reason"],
+    [`"earlier\\nthe reason" + " ".repeat(${spaces + 1})`, ""],
+    // Each usual end of a line counts.
+    ...["\\n", "\\r\\n", "\\r"].map((end) => [
+      `"e".repeat(${limit}) + "${end}the reason"`,
+      "the reason",
+    ]),
+  ];
+  const lines = await Promise.all(cases.map(([code]) => run(code)));
+  assert.deepEqual(
+    lines,
+    cases.map(([, line]) => line),
+  );
 });

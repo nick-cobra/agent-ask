@@ -687,8 +687,52 @@ test("a forgotten await in an adapter does not end the program", async (t) => {
     const { failure } = await ask({ adapter, question: "Q" });
     assert.deepEqual([failure.code, failure.agentState], ["other", "never-started"]);
   }
+  // Also when the answer of the adapter comes after the end of the call.
+  let isRead = false;
+  const read = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    isRead = true;
+    return { text: "a", usage: { tokens: late() } };
+  };
+  const slow = await ask({ adapter: standInAdapter({ record }, { read }), question: "Q" });
+  assert.deepEqual([slow.failure.code, isRead], ["timed-out", false]);
+  await until(() => isRead);
   // A failure that nobody handles would fail this test.
   await new Promise((resolve) => setTimeout(resolve, 50));
+});
+
+test("a usage that cannot be read does not cost the answer", async (t) => {
+  const { record } = testFolder(t);
+  const usage = {
+    get tokens() {
+      throw new Error("no");
+    },
+  };
+  const adapter = standInAdapter({ record }, { read: () => ({ text: "a", usage }) });
+  const result = await ask({ adapter, question: "Q" });
+  assert.deepEqual([result.answer, result.usage], ["a", null]);
+});
+
+test("the time starts after the files of the caller were read", async (t) => {
+  const { folder, record } = testFolder(t);
+  const file = join(folder, "rules");
+  writeFileSync(file, "Be kind.");
+  const { open } = fsPromises;
+  const now = performance.now.bind(performance);
+  let pause = 0;
+  t.mock.method(performance, "now", () => now() + pause);
+  t.mock.method(fsPromises, "open", (...args) => {
+    pause = 60_000;
+    return open(...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  const adapter = standInAdapter({ record, output: "a" });
+  const options = { question: "Q", instructions: [file], timeoutMs: 30_000 };
+  assert.equal((await ask({ adapter, ...options })).ok, true);
 });
 
 test("the limit of the kept text cuts no character in two", async (t) => {
