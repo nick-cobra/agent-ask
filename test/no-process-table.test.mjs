@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
+import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -215,6 +216,22 @@ test("a known process is reported without the number of its group", async (t) =>
     exists: () => true,
   });
   assert.deepEqual(other.remaining.toSorted(), [root, 999_999].toSorted());
+
+  // The known process ends after the last look, and something else in the group stays.
+  const { rm } = fsPromises;
+  let isGone = false;
+  t.mock.method(fsPromises, "rm", (...args) => {
+    isGone = true;
+    return rm(...args);
+  });
+  syncBuiltinESMExports();
+  const ended = await runWithTable(t, {
+    during: (pid) => row((root = pid), 1, pid) + row(999_999, pid, pid),
+    later: () => null,
+    exists: (pid) => pid < 0 || !isGone,
+  });
+  syncBuiltinESMExports();
+  assert.deepEqual(ended.remaining, [root]);
 
   // It left the group between two looks.
   const moved = await runWithTable(t, {

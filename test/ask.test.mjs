@@ -924,6 +924,26 @@ test("a question with very many lines does not delay the result of a failure", a
   }
 });
 
+test("private text that only the printed JSON has is found", async () => {
+  const { supports } = standInAdapter({});
+  const errorFor = async (question, text) => {
+    const adapter = { name: "a", supports, request: () => ({ error: { text } }) };
+    return (await ask({ adapter, question })).failure.agentError;
+  };
+  assert.equal(await errorFor("blocked\\taccess", "no: blocked\taccess"), "");
+  assert.equal(await errorFor("blocked\\naccess", "no: blocked\taccess"), "no: blocked\taccess");
+  assert.equal(await errorFor('"blocked"', "blocked"), "");
+  assert.equal(await errorFor('"', "no quote"), "no quote");
+  // The words of the library do not count, in this form and as they are.
+  assert.equal(await errorFor("\\n", "blocked"), "blocked");
+  const { failure } = await ask({
+    adapter: { name: "a", supports, request: () => ({ error: { text: "blocked" } }) },
+    question: "Q",
+  });
+  const lineEnd = `${failure.message.slice(-5)}\nThe agent said:`;
+  assert.equal(await errorFor(lineEnd, "blocked"), "blocked");
+});
+
 test("a line of a text can end in each usual way", async (t) => {
   const { folder, record } = testFolder(t);
   const file = join(folder, "rules");
@@ -1317,6 +1337,22 @@ test("over HTTP, nothing changes the state of a request that has ended", async (
   };
   const options = { question: "Q", onStart, timeoutMs: 30_000, signal: control.signal };
   assert.equal((await ask({ adapter: atOnce, ...options })).ok, true);
+});
+
+test("over HTTP, an answer that onStart itself brings too late does not count", async (t) => {
+  const { supports } = standInAdapter({});
+  const now = performance.now.bind(performance);
+  let pause = 0;
+  t.mock.method(performance, "now", () => now() + pause);
+  let answer;
+  const request = () => new Promise((resolve) => (answer = () => resolve({ text: "a" })));
+  const adapter = { name: "a", supports, request };
+  const onStart = () => {
+    pause = 60_000;
+    answer();
+  };
+  const { failure } = await ask({ adapter, question: "Q", onStart, timeoutMs: 30_000 });
+  assert.equal(failure?.code, "timed-out");
 });
 
 test("over HTTP, onStart comes before the end of every request that waits", async (t) => {

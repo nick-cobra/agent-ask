@@ -95,14 +95,17 @@ export function privacyCheck(secrets) {
     if (text.length > 2 * MAX_CHECKED_LENGTH || [...text].length > MAX_CHECKED_LENGTH) return true;
     const end = performance.now() + MAX_CHECK_MS;
     texts ??= listPrivateTexts(secrets);
-    for (let layer = text; ;) {
+    // The first layer is the text as "--json" prints it.
+    let known = JSON.stringify(words);
+    for (let layer = JSON.stringify(text); ;) {
       for (const item of texts) {
-        if (layer.includes(item) && countIn(layer, item) > countIn(words, item)) return true;
+        if (layer.includes(item) && countIn(layer, item) > countIn(known, item)) return true;
         if (performance.now() > end) return true;
       }
       const inner = readEscapes(layer);
       if (inner === layer) return performance.now() > end;
       layer = inner;
+      known = readEscapes(known);
     }
   };
 }

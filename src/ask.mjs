@@ -473,8 +473,11 @@ export async function ask(input) {
   if (caller.mistake) throw caller.mistake.error;
   result.agentVersion = run.version ?? null;
   // A process, for example of the search for the version, can have ended in the meantime.
-  const remaining = (run.remaining ?? []).filter(exists);
-  result.remainingProcesses = [...new Set(remaining.map(Math.abs))];
+  const remaining = (run.remaining ?? []).filter(({ pid }) => exists(pid));
+  // The number of a group says less than the number of a known process in it.
+  const named = remaining.map(({ group }) => group);
+  const shown = remaining.filter(({ pid }) => !named.includes(pid));
+  result.remainingProcesses = [...new Set(shown.map(({ pid }) => Math.abs(pid)))];
   if (run.agentState === "never-started") {
     return fail(run.code, {
       detail: run.detail,
@@ -720,9 +723,10 @@ async function askRemote(adapter, call, { deadline, signal, onStart }) {
     signal?.addEventListener("abort", cancel, { once: true });
     if (signal?.aborted) cancel();
     // An answer that was there at once has ended before this, however long it takes.
+    // One that comes during "onStart" ends after the next line in the queue.
     timeBeforeStart = performance.now();
-    onStart();
     queueMicrotask(() => (timeBeforeStart = null));
+    onStart();
     await Promise.race([answer, stopped]);
     // An adapter that ends properly after the abort can still report what it has.
     const { value: outcome = checkOutcome() } = await withinCall(answer, {
