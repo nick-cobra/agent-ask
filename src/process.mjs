@@ -192,7 +192,7 @@ class Family {
 
 /**
  * Ends the whole family. Returns the process numbers that are still there, below zero for
- * a group whose members are not known. Some of them can have ended since the last look.
+ * a group whose members are not known. Some can have ended since the last look.
  * Each process is first asked and later forced. Looks can fail, and the caller can hold
  * this process at any moment. So there are a few more rounds after the time, but the call
  * must also end: a process that is found too late can remain, and is then in the result.
@@ -212,7 +212,11 @@ async function endFamily(family) {
     const left = [...targets, ...unsure];
     if (left.length === 0) return [];
     const time = performance.now() - begin;
-    if (lateRounds >= 3 && time >= END_AFTER_MS) return left;
+    if (lateRounds >= 3 && time >= END_AFTER_MS) {
+      // The number of a group says less than the number of a process that is known.
+      const known = left.filter((pid) => pid > 0);
+      return known.length > 0 ? known : left;
+    }
     const isLate = time >= FORCE_AFTER_MS;
     if (isLate) lateRounds++;
     for (const pid of targets) {

@@ -197,6 +197,17 @@ test("a process that the table shows only after five seconds is asked first", as
   assert.deepEqual([signals, remaining], [expected, []]);
 });
 
+test("a known process is reported without the number of its group", async (t) => {
+  // The table is gone at the end, so the group is signalled, and nothing in it ends.
+  const { signals, remaining } = await runWithTable(t, {
+    during: (pid) => row(pid, 1, pid) + row(999_999, pid, pid),
+    later: () => null,
+    exists: () => true,
+  });
+  assert.deepEqual(signals[0], ["group", "SIGTERM"]);
+  assert.deepEqual(remaining, [999_999]);
+});
+
 test("a failed look between the request and the force does not leave a process", async (t) => {
   const now = performance.now.bind(performance);
   let pause = 0;
