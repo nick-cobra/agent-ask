@@ -15,6 +15,7 @@ import { isTestedVersion } from "./version.mjs";
 // version are accepted too. Change it only together with a new test run.
 const TESTED_VERSION = "2.1.337";
 
+const READ_TOOLS = ["Read", "Grep", "Glob"];
 const SHORT_NAMES = ["haiku", "sonnet", "opus", "fable"];
 
 const FAILURES = [
@@ -33,7 +34,7 @@ const limits = [
   "--strict-mcp-config",
   "--disable-slash-commands",
   ...["--permission-mode", "dontAsk"],
-  ...["--tools", "Read,Grep,Glob"],
+  ...["--tools", READ_TOOLS.join(",")],
 ];
 
 /** Claude has no option for an image, so it gets a copy and is told to read it. */
@@ -146,6 +147,14 @@ function read({ stdout, stderr, exitCode, tooLarge }) {
   return outcome;
 }
 
+/** The tools that Claude used or wanted to use. */
+function calls({ stdout }) {
+  return readEvents(stdout)
+    .filter(({ type }) => type === "assistant")
+    .flatMap(({ message }) => message.content.filter(({ type }) => type === "tool_use"))
+    .map(({ input }) => JSON.stringify(input));
+}
+
 export default {
   name: "claude",
   supports: {
@@ -166,5 +175,18 @@ export default {
     isSafeVersion: (version) => isTestedVersion(version, TESTED_VERSION),
     prepare,
     read,
+    check: {
+      // Claude lists the last one for some models, and refuses it when it is called.
+      readTools: [...READ_TOOLS, "DeferredToolPlaceholder"],
+      readOrder: (path) => ({ name: "Read", input: { file_path: path } }),
+      // An own settings folder and a made-up key, so nothing of the user takes part.
+      env: ({ url, settings }) => ({
+        ANTHROPIC_BASE_URL: url,
+        ANTHROPIC_API_KEY: "made-up-key",
+        CLAUDE_CONFIG_DIR: settings,
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+      }),
+      calls,
+    },
   },
 };

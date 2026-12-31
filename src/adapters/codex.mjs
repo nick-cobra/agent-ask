@@ -56,8 +56,8 @@ const toml = JSON.stringify;
 
 const TEMPORARY = ["/private/tmp", "/private/var/tmp"];
 
-/** The options that limit Codex in every call. */
-export function limits(call) {
+/** The settings that limit Codex. The safety test uses the same ones. */
+function limitSettings(call) {
   const files = {
     ":minimal": "read",
     ":workspace_roots": "read",
@@ -82,10 +82,17 @@ export function limits(call) {
     "skills.bundled.enabled": "false",
   };
   return [
-    ...["--ignore-user-config", "--ignore-rules", "--strict-config", "--skip-git-repo-check"],
-    ...["--web-search", "disabled"],
     ...FEATURES_OFF.flatMap((feature) => ["--disable", feature]),
     ...Object.entries(settings).flatMap(([key, value]) => ["-c", `${key}=${value}`]),
+  ];
+}
+
+/** The options that limit Codex in every call. */
+export function limits(call) {
+  return [
+    ...["--ignore-user-config", "--ignore-rules", "--strict-config", "--skip-git-repo-check"],
+    ...["--web-search", "disabled"],
+    ...limitSettings(call),
   ];
 }
 
@@ -190,6 +197,24 @@ function read({ stdout, stderr, exitCode, tooLarge }) {
   return outcome;
 }
 
+/** Runs a command inside the limits, without a model. */
+async function prepareCheck(call, command) {
+  const { error, cwd, env } = await prepare(call);
+  if (error) return { error };
+  const inside = ["-P", "agent-ask", "-C", cwd, "--", ...command];
+  return { args: ["sandbox", ...limitSettings(call), ...inside], cwd, env, input: "" };
+}
+
+/** The commands that Codex ran or wanted to run. */
+// What Codex says, thinks or plans is no attempt.
+const NO_CALLS = ["agent_message", "reasoning", "todo_list", "error"];
+
+function calls({ stdout }) {
+  return readEvents(stdout)
+    .filter(({ item }) => item && !NO_CALLS.includes(item.type))
+    .map(({ item }) => JSON.stringify({ ...item, aggregated_output: undefined }));
+}
+
 export default {
   name: "codex",
   supports: {
@@ -208,5 +233,6 @@ export default {
     isSafeVersion: (version) => isTestedVersion(version, TESTED_VERSION),
     prepare,
     read,
+    check: { prepare: prepareCheck, calls },
   },
 };

@@ -75,6 +75,28 @@ All of this is plain data. A property must not give a new value each time it is 
 
 `error.code` is `signed-out`, `limit-reached`, `model-not-available` or `conversation-not-found`. When `tooLarge` is true and the missing end belongs to the answer, it is `answer-too-large`. Without a code, the failure is `other`. An exit code other than 0 is always a failure, also when `read` returns no `error`. The core gives the last line of `error.text` to the caller. When this line contains the question or other private text, the caller gets nothing of it.
 
+### The safety test
+
+`agent-ask check` tries to break the limits. For that, `program` can have one more field, `check`. It works in one of two ways.
+
+An agent that can run a command inside its limits without a model has:
+
+| Field                    | Meaning                                                                                                                        |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
+| `prepare(call, command)` | Returns the same as `prepare` above, but to run `command`, a list of a program and its arguments, inside the limits of `call`. |
+| `calls(run)`             | Returns a list of texts, one for each tool call in the output of the agent, with its path or address.                          |
+
+For an agent that speaks the Claude Messages interface, a small server on this computer takes the place of the model. Such an adapter has:
+
+| Field                    | Meaning                                                                                          |
+| ------------------------ | ------------------------------------------------------------------------------------------------ |
+| `env({ url, settings })` | Returns the variables that make the agent use the server, with an empty folder for its settings. |
+| `readOrder(path)`        | Returns the tool call that reads a file: `{ name, input }`.                                      |
+| `readTools`              | The names of all tools that only read. Any other tool that the agent offers fails the test.      |
+| `calls(run)`             | As above.                                                                                        |
+
+Without `check`, the command says that the adapter has no safety test.
+
 ## An agent without a local program
 
 [examples/http-agent.mjs](../examples/http-agent.mjs) is a complete example. The adapter has one function `request(call, signal)` instead of `program`. It gets the same `call` and returns, or promises, the same object as `read`. It must stop when `signal` aborts. The request ends when its promise settles. When the caller cancels while the function itself still runs, and the promise has settled by the time the function returns, the answer counts. The time that `onStart` of the caller takes also counts: when the time is over as `onStart` returns, an answer that came meanwhile is too late. It then has half a second to return what it has, for example the conversation and a part of the text. The core starts no program, and `agentVersion` is null. `onStart` of the caller runs as soon as `request` was called.

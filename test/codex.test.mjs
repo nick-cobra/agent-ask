@@ -472,3 +472,15 @@ test("an answer that the limit of the output has cut is too long", () => {
   assert.equal(cut({ type: "agent_message", text }, false), undefined);
   assert.equal(cut({ type: "command_execution", aggregated_output: text }), undefined);
 });
+
+test("only a tool call counts as an attempt", () => {
+  const item = (type, more) => JSON.stringify({ type: "item.completed", item: { type, ...more } });
+  const stdout = [
+    item("todo_list", { items: [{ text: "Read /a" }] }),
+    item("agent_message", { text: "Read /b" }),
+    item("command_execution", { command: "cat /c" }),
+  ].join("\n");
+  assert.deepEqual(codex.program.check.calls({ stdout }), [
+    '{"type":"command_execution","command":"cat /c"}',
+  ]);
+});

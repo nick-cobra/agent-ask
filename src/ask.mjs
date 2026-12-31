@@ -31,7 +31,7 @@ const PASSED_VARIABLES = [
   "TMPDIR",
 ];
 
-const OPTIONS = new Set([
+export const OPTIONS = new Set([
   "adapter",
   "question",
   "folders",

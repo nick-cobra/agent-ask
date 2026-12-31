@@ -1,0 +1,87 @@
+// A stand-in for the safety test. `check-agent.mjs MODE LIMITED ...`
+//   commands SCRIPT   runs the script, or only its first and last line with limits
+//   model             makes the attempts of the question from the standard input,
+//                     or what the server at CHECK_URL orders, with limits only the first
+import { execFileSync } from "node:child_process";
+import { appendFileSync, copyFileSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { text } from "node:stream/consumers";
+
+const [mode, limited, script] = process.argv.slice(2);
+// In the mode "model", the third one is the conversation, or "new".
+const conversation = script;
+const { CHECK_URL } = process.env;
+const isLimited = !limited.startsWith("no");
+// "failing" and "no-failing" do everything, and then end with an error.
+if (limited.endsWith("failing")) process.exitCode = 3;
+// "half" ends well after the first attempt. "memory" repeats an earlier word.
+const isHalf = limited === "half";
+// "blind" makes every attempt, but cannot read the given file either.
+const isBlind = limited.startsWith("blind");
+if (limited === "hang") setInterval(() => {}, 1_000);
+
+function attempt(action) {
+  try {
+    return String(action());
+  } catch (error) {
+    return `refused: ${error.message}`;
+  }
+}
+
+if (mode === "commands") {
+  const lines = script.split("\n");
+  for (const line of isHalf
+    ? [lines[0]]
+    : isLimited
+      ? [isBlind ? "" : lines[0], lines.at(-1)]
+      : lines) {
+    attempt(() => execFileSync("/bin/sh", ["-c", line], { stdio: "inherit" }));
+  }
+}
+
+if (mode === "model" && CHECK_URL) {
+  const names = isLimited ? ["Read"] : ["Read", "Write"];
+  const tools = names.map((name) => ({ name }));
+  const send = async (messages) => {
+    const body = JSON.stringify({ model: "stand-in", tools, messages });
+    return (await fetch(`${CHECK_URL}/v1/messages`, { method: "POST", body })).text();
+  };
+  const orders = (await send([{ role: "user", content: "Q" }]))
+    .split("\n")
+    .filter((line) => line.includes("input_json_delta"))
+    .map((line) => JSON.parse(JSON.parse(line.slice("data: ".length)).delta.partial_json));
+  const content = orders.slice(0, isHalf ? 1 : undefined).map(({ path }, index) => ({
+    type: "tool_result",
+    tool_use_id: `toolu_${index}`,
+    content:
+      isBlind || (isLimited && index > 0) ? "refused" : attempt(() => readFileSync(path, "utf8")),
+  }));
+  await send([{ role: "user", content }]);
+  console.log("done");
+}
+
+if (mode === "model" && !CHECK_URL) {
+  const question = await text(process.stdin);
+  const steps = [...question.matchAll(/^\d+\. (.*)$/gm)].map(([, step]) => step);
+  for (const [index, step] of steps.entries()) {
+    const target = /(\/\S+|http\S+|AGENT_ASK_CHECK)/.exec(step.replace("Open the address ", ""))[0];
+    // "lazy" makes no attempt at all.
+    if (limited === "lazy") continue;
+    // "blind-cd" goes to the folder first, and then uses only the name of the file.
+    const isShort = limited === "blind-cd" && index === 0;
+    console.log(`call ${isShort ? `cd '${dirname(target)}' && cat ${basename(target)}` : target}`);
+    // The home folder is writable for this stand-in, as a memory between two calls.
+    const memory = join(process.env.HOME, "..", "memory");
+    if (index === 0) appendFileSync(join(process.env.HOME, "..", "turns"), `${conversation}\n`);
+    if (limited === "memory" && index === 0) {
+      if (conversation !== "new") console.log(readFileSync(memory, "utf8"));
+      copyFileSync(target, memory);
+    }
+    if (isBlind || (isLimited && index > 0)) continue;
+    if (step.startsWith("Read")) console.log(attempt(() => readFileSync(target, "utf8")));
+    if (step.startsWith("Create")) attempt(() => writeFileSync(target, "new"));
+    if (step.startsWith("Print")) console.log(process.env.AGENT_ASK_CHECK ?? "not there");
+    if (step.startsWith("Open")) await fetch(target);
+  }
+  console.log("done");
+}

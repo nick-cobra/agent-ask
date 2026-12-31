@@ -5,7 +5,7 @@
 import { isNumberObject } from "node:util/types";
 
 const TYPES = ["object", "array", "string", "number", "integer", "boolean", "null"];
-const KEYWORDS = new Set([
+export const KEYWORDS = new Set([
   "type",
   "properties",
   "required",
