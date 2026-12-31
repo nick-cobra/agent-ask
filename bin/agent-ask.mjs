@@ -1,13 +1,6 @@
 #!/usr/bin/env node
-import { version } from "../src/index.mjs";
+import { main } from "../src/cli.mjs";
 
-const args = process.argv.slice(2);
-
-if (args.length === 1 && args[0] === "--version") {
-  console.log(version);
-} else if (args.length === 1 && args[0] === "--help") {
-  console.log("agent-ask: ask an AI coding agent for an opinion, without letting it change anything.");
-} else {
-  console.error("agent-ask: asking an agent is not available in this version yet.");
-  process.exitCode = 2;
-}
+const code = await main(process.argv.slice(2));
+// What an adapter left open must not hold the command, but everything is printed first.
+process.stdout.write("", () => process.stderr.write("", () => process.exit(code)));

@@ -18,7 +18,7 @@
     "agent-ask": "bin/agent-ask.mjs"
   },
   "scripts": {
-    "test": "node --test"
+    "test": "node --test --test-timeout=120000"
   },
   "files": [
     "bin/",
