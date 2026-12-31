@@ -37,4 +37,15 @@ export function checkAdapter(adapter) {
   for (const name of ["readVersion", "isSafeVersion", "prepare", "read"]) {
     if (!isFunction(program[name])) wrong(`program.${name} must be a function`);
   }
+  const { check } = program;
+  if (check === undefined) return;
+  const [functions, lists] = check?.prepare
+    ? [["prepare", "calls"], []]
+    : [["readOrder", "env", "calls"], ["readTools"]];
+  for (const name of functions) {
+    if (!isFunction(check?.[name])) wrong(`program.check.${name} must be a function`);
+  }
+  for (const name of lists) {
+    if (!Array.isArray(check[name])) wrong(`program.check.${name} must be a list`);
+  }
 }

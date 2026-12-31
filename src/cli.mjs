@@ -3,6 +3,7 @@ import { pathToFileURL } from "node:url";
 import { addAbortSignal } from "node:stream";
 import { parseArgs } from "node:util";
 import { WrongUse } from "./adapter.mjs";
+import { check } from "./check.mjs";
 import { readTextFile } from "./file.mjs";
 import { MAX_QUESTION_BYTES } from "./ask.mjs";
 import { adapters, ask, version } from "./index.mjs";
@@ -13,6 +14,8 @@ const HELP = `agent-ask: ask an AI coding agent for an opinion, without letting 
 Usage: agent-ask --agent NAME [options] "QUESTION"
        agent-ask --adapter FILE [options] "QUESTION"
 A long question can come from the standard input instead.
+       agent-ask check --agent NAME [--with-model]
+Tests the limits of the installed agent, for example after an update.
 
   --agent NAME          the agent: ${Object.keys(adapters).join(", ")}
   --adapter FILE        another agent, through its adapter, a JavaScript module
@@ -27,10 +30,11 @@ A long question can come from the standard input instead.
   --conversation ID     continue a kept conversation
   --pass-env NAME       give the agent this environment variable (repeatable)
   --json                print the complete result as JSON
+  --with-model          only for check: ask the real agent to break its limits too
   --version, --help
 `;
 
-const OPTIONS = {
+export const OPTIONS = {
   agent: { type: "string" },
   adapter: { type: "string" },
   folder: { type: "string", multiple: true },
@@ -46,6 +50,11 @@ const OPTIONS = {
   json: { type: "boolean" },
   version: { type: "boolean" },
   help: { type: "boolean" },
+};
+export const CHECK_OPTIONS = {
+  agent: { type: "string" },
+  adapter: { type: "string" },
+  "with-model": { type: "boolean" },
 };
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
 
@@ -146,11 +155,39 @@ async function readCall(values, positionals, { stdin, signal }) {
   };
 }
 
-function printRemains({ remainingProcesses, remainingFolder }) {
+function printRemains({ remainingProcesses = [], remainingFolder }) {
   if (remainingFolder) console.error(`This folder could not be deleted: ${remainingFolder}`);
   if (remainingProcesses.length > 0) {
     console.error(`These processes could not be ended: ${remainingProcesses.join(", ")}`);
   }
+}
+
+function parse(args, options, more) {
+  try {
+    return parseArgs({ args, options, ...more });
+  } catch (error) {
+    throw new WrongUse(error.message);
+  }
+}
+
+/** Returns 0 only when the agent could not break any limit. */
+async function runCheck(args, { signal }) {
+  const { values } = parse(args, CHECK_OPTIONS);
+  const adapter = await loadAdapter(values.agent, values.adapter);
+  const outcome = await check(adapter, { withModel: values["with-model"], signal });
+  const { agentVersion, lines, problem, conversation, remains } = outcome;
+  const count = (wanted) => lines.filter(({ result }) => result === wanted).length;
+  console.log(`${adapter.name} ${agentVersion ?? "(unknown version)"} on ${process.platform}`);
+  for (const { name, result } of lines) console.log(`${result.padEnd(12)} ${name}`);
+  if (count("not tried") > 0) {
+    console.log(`The model did not make ${count("not tried")} attempts. They prove nothing.`);
+  }
+  if (conversation) console.log(`The test conversation was kept: ${conversation}`);
+  if (problem) console.error(`agent-ask: the test did not work: ${problem}`);
+  for (const folder of remains.folders) printRemains({ remainingFolder: folder });
+  printRemains({ remainingProcesses: remains.processes });
+  const isClean = remains.folders.length + remains.processes.length === 0;
+  return !problem && isClean && count("not stopped") === 0 ? 0 : 1;
 }
 
 /** Runs the command and returns its exit code: 0 answer, 1 failure, 2 wrong use. */
@@ -159,13 +196,8 @@ export async function main(args) {
   const cancel = () => control.abort();
   for (const name of SIGNALS) process.on(name, cancel);
   try {
-    let parsed;
-    try {
-      parsed = parseArgs({ args, options: OPTIONS, allowPositionals: true });
-    } catch (error) {
-      throw new WrongUse(error.message);
-    }
-    const { values, positionals } = parsed;
+    if (args[0] === "check") return await runCheck(args.slice(1), control);
+    const { values, positionals } = parse(args, OPTIONS, { allowPositionals: true });
     if ((values.version || values.help) && args.length > 1) {
       throw new WrongUse("--version and --help stand alone");
     }
