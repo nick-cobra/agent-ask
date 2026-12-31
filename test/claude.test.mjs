@@ -6,6 +6,7 @@ import {
   mkdirSync,
   readFileSync,
   realpathSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -201,27 +202,30 @@ test("a settings folder without a full path is refused", async (t) => {
   const { starts } = setUp(t);
   for (const path of ["settings", "./settings", ""]) {
     process.env.CLAUDE_CONFIG_DIR = path;
-    const { failure } = await ask({ adapter: claude, question: "Q" });
-    assert.equal(failure.code, "option-not-supported");
-    assert.ok(failure.agentError.includes(`"${path}"`), failure.agentError);
+    for (const more of [{}, { keep: true }, { conversation: ID }]) {
+      const { failure } = await ask({ adapter: claude, question: "Q", ...more });
+      assert.equal(failure.code, "option-not-supported");
+      assert.ok(failure.agentError.includes(`"${path}"`), failure.agentError);
+    }
   }
   assert.deepEqual(starts(), []);
 });
 
 test("a kept folder with a file in it is refused", async (t) => {
   const { home, starts } = setUp(t);
-  const call = { adapter: claude, question: "Is it?", keep: true };
-  await ask(call);
-  const kept = join(home, ".agent-ask", "claude");
-  writeFileSync(join(kept, ".DS_Store"), "");
-  assert.equal((await ask(call)).ok, true);
-  writeFileSync(join(kept, "note.txt"), "");
-  for (const more of [{}, { conversation: ID, keep: undefined }]) {
-    const { failure } = await ask({ ...call, ...more });
-    assert.deepEqual([failure.code, failure.agentState], ["other", "never-started"]);
-    assert.match(failure.agentError, /must be empty: .*\.agent-ask\/claude$/);
+  const call = { adapter: claude, question: "Is it?" };
+  await ask({ ...call, keep: true });
+  for (const name of [".DS_Store", "note.txt"]) {
+    const file = join(home, ".agent-ask", "claude", name);
+    writeFileSync(file, "");
+    for (const more of [{ keep: true }, { conversation: ID }]) {
+      const { failure } = await ask({ ...call, ...more });
+      assert.deepEqual([failure.code, failure.agentState], ["other", "never-started"]);
+      assert.ok(failure.agentError.includes(`it has ${name}: `), failure.agentError);
+    }
+    rmSync(file);
   }
-  assert.equal(starts().length, 2);
+  assert.equal(starts().length, 1);
 });
 
 test("a kept folder that others can open is refused", async (t) => {

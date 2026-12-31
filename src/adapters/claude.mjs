@@ -52,7 +52,8 @@ function conversationOptions(call) {
   return { args: ["--session-id", conversation], conversation };
 }
 
-// Claude starts in another folder, where such a path would mean something else.
+// Claude starts in another folder. With a relative path it would not find the sign-in there,
+// and with an empty one it would write its settings into that folder.
 function wrongSettings({ callerEnvironment: { CLAUDE_CONFIG_DIR: settings } }) {
   if (settings === undefined || isAbsolute(settings)) return null;
   const text = `CLAUDE_CONFIG_DIR must be a full path, but it is "${settings}"`;
@@ -61,9 +62,9 @@ function wrongSettings({ callerEnvironment: { CLAUDE_CONFIG_DIR: settings } }) {
 
 /** Claude can read its working folder, so nothing that the caller did not give may be there. */
 async function checkEmpty(folder) {
-  // The Finder of macOS leaves this file in every folder that it shows.
-  const names = (await readdir(folder)).filter((name) => name !== ".DS_Store");
-  if (names.length > 0) throw new Error(`This folder must be empty: ${folder}`);
+  // The name helps with a hidden file, such as .DS_Store from the Finder of macOS.
+  const [name] = await readdir(folder);
+  if (name) throw new Error(`This folder must be empty, but it has ${name}: ${folder}`);
 }
 
 async function prepare(call) {
