@@ -87,6 +87,8 @@ else console.error(result.failure.code, result.failure.message);
 | `remainingProcesses` | processes that could not be ended, normally none                                |
 | `remainingFolder`    | a temporary folder that could not be deleted, normally null                     |
 
+When several models of Claude answered, `answeredModel` names each of them once, in the order of their first message. With a requested model, such a call fails.
+
 `agentState` says whether the agent has seen the question: `never-started`, `stopped` or `ended`. `uncheckedText` is what the agent wrote before the failure. Nobody has checked it. `agentError` is the last line of the agent's own error text. It is empty when this line contains private text, see [below](#what-it-does-not-protect-against).
 
 The question and the instruction files together can have up to 8 MB. When `remainingFolder` is set, you can delete this folder yourself. It can contain the question.
