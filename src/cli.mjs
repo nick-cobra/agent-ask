@@ -11,6 +11,7 @@ import { failureText, withoutControl } from "./result.mjs";
 const HELP = `agent-ask: ask an AI coding agent for an opinion, without letting it change anything.
 
 Usage: agent-ask --agent NAME [options] "QUESTION"
+       agent-ask --adapter FILE [options] "QUESTION"
 A long question can come from the standard input instead.
 
   --agent NAME          the agent: ${Object.keys(adapters).join(", ")}

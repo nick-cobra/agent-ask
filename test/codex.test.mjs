@@ -225,7 +225,7 @@ describe("the sign-in", () => {
       writeFileSync(join(source, "auth.json"), "original");
       await ask({ adapter: codex, question: "Q", keep });
       assert.deepEqual(starts().at(-1).settings, { "auth.json": true, "auth.lock": true });
-      assert.equal(readFileSync(join(source, "auth.json"), "utf8"), "renewed");
+      assert.equal(readFileSync(join(source, "auth.json"), "utf8"), "renewed original");
       assert.equal(lstatSync(join(source, "auth.json")).isSymbolicLink(), false);
     }
     const link = join(starts().at(-1).home, "auth.json");
@@ -254,7 +254,7 @@ describe("the sign-in", () => {
     const sources = ["one", "two"].map((name) => join(folder, name));
     const pending = sources.map((source) => {
       mkdirSync(source);
-      writeFileSync(join(source, "auth.json"), "original");
+      writeFileSync(join(source, "auth.json"), `sign-in of ${source}`);
       const env = { ...process.env, CODEX_HOME: source, NODE_OPTIONS: `--import=${asMac}` };
       const child = spawn(command, ["--agent", "codex", "--keep", "--timeout", "10", source], {
         env,
@@ -271,7 +271,9 @@ describe("the sign-in", () => {
       assert.equal(readlinkSync(join(home, "auth.json")), join(realpathSync(source), "auth.json"));
     }
     for (const source of sources) {
-      assert.equal(readFileSync(join(source, "auth.json"), "utf8"), "renewed");
+      const signIn = readFileSync(join(source, "auth.json"), "utf8");
+      assert.equal(signIn, `renewed sign-in of ${source}`);
+      assert.equal(existsSync(join(source, "auth.lock")), true);
     }
   });
 
@@ -288,6 +290,7 @@ describe("the sign-in", () => {
       await until(() => starts().length === before + 2);
       writeFileSync(join(home, "..", start), "");
       for (const { ok } of await pending) assert.equal(ok, true);
+      assert.equal(new Set(starts().map((one) => one.home)).size, 1);
       for (const { home: settings } of starts()) {
         for (const name of ["auth.json", "auth.lock"]) {
           assert.equal(readlinkSync(join(settings, name)), join(realpathSync(source), name));
@@ -329,7 +332,9 @@ describe("the sign-in", () => {
 test("the temporary settings are gone after a failure and a timeout", async (t) => {
   const { starts, play } = setUp(t);
   play({ events: [], exitCode: 1 });
-  await ask({ adapter: codex, question: "Q" });
+  const failed = await ask({ adapter: codex, question: "Q" });
+  assert.equal(failed.failure.code, "other");
+  assert.equal(existsSync(starts()[0].home), false);
   play({ events: [], hang: true });
   const { failure } = await ask({ adapter: codex, question: "Q", timeoutMs: 1_500 });
   assert.equal(failure.code, "timed-out");
