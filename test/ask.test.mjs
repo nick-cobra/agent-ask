@@ -540,9 +540,9 @@ test("the private folder is gone also when the call throws", async (t) => {
     throw mistake;
   };
   const starts = {};
-  const { prepare } = standInAdapter({ record }).program;
-  const remember = (call) => ((starts.privateFolder = call.privateFolder), prepare(call));
-  const adapter = standInAdapter({ record, hang: true }, { prepare: remember });
+  const adapter = standInAdapter({ record, hang: true });
+  const { prepare } = adapter.program;
+  adapter.program.prepare = (call) => ((starts.privateFolder = call.privateFolder), prepare(call));
   await assert.rejects(ask({ adapter, question: "Q", onStart }), mistake);
   assert.equal(existsSync(folder), false);
 });
@@ -651,19 +651,21 @@ test("a change of the schema by the caller or an adapter does not change the che
   const { record } = testFolder(t);
   const strict = { ...schema, properties: { good: { $ref: "#/$defs/yes" } } };
   strict.$defs = { yes: { type: "string", pattern: "^yes$" } };
-  const { prepare } = standInAdapter({ record }).program;
+  const scenario = { record, output: '{"good":"no"}' };
+  const { prepare } = standInAdapter(scenario).program;
   const change = (call) => {
     delete call.schema.$defs;
     call.schema.properties.good = {};
     return prepare(call);
   };
-  const adapter = standInAdapter({ record, output: '{"good":"no"}' }, { prepare: change });
+  const adapter = standInAdapter(scenario, { prepare: change });
   const { failure } = await ask({ adapter, question: "Q", schema: strict });
-  assert.equal(failure.code, "schema-mismatch");
+  assert.equal(failure?.code, "schema-mismatch");
+  assert.equal(failure.uncheckedText, scenario.output);
 
   const own = structuredClone(strict);
   const later = await ask({
-    adapter: standInAdapter({ record, output: '{"good":"no"}' }),
+    adapter: standInAdapter(scenario),
     question: "Q",
     schema: own,
     onStart: () => (own.$defs.yes = {}),
@@ -1427,6 +1429,7 @@ test("a wrong use throws a TypeError and starts nothing", async (t) => {
   const long = { question: "é".repeat(EIGHT_MB / 4), instructions: [half] };
   for (const options of [
     { question: "a".repeat(EIGHT_MB + 1) },
+    { question: "é".repeat(EIGHT_MB / 2 + 1) },
     { ...long, instructions: [half, half] },
     { question: "a".repeat(EIGHT_MB + 1), instructions: [half] },
   ]) {

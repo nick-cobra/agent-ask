@@ -369,7 +369,7 @@ async function readInstructions({ question, instructions }) {
     const text = await readTextFile(path, rest).catch(() => {
       throw new WrongUse(`file cannot be read: ${path}`);
     });
-    rest = text === null ? -1 : rest - Buffer.byteLength(text);
+    rest -= Buffer.byteLength(text);
     texts.push(text);
   }
   if (rest < 0) throw new WrongUse("the question and its instruction files have more than 8 MB");
@@ -397,7 +397,7 @@ export async function ask(input) {
     agentVersion: null,
     requestedModel: options.model ?? null,
     answeredModel: "not reported",
-    conversation: options.conversation ?? null,
+    conversation: null,
     turnStored: "no",
     usage: null,
     remainingProcesses: [],

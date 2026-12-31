@@ -8,8 +8,7 @@ import { StringDecoder } from "node:string_decoder";
 const LOOK_EVERY_MS = 400;
 const LOOK_TIMEOUT_MS = 1_000;
 const FORCE_AFTER_MS = 5_000;
-const GIVE_UP_AFTER_MS = 5_500;
-// For what was not forced yet. With two short looks more, the end of the output, the reading
+// With two short looks more, the end of the output, the reading
 // of it, the deletion of the folder and the check of the answer, a call still returns within
 // 10 seconds.
 const END_AFTER_MS = 5_800;
@@ -193,17 +192,16 @@ class Family {
 
 /**
  * Ends the whole family. Returns the process numbers that are still there, below zero for
- * a group whose members are not known. Each process is
- * first asked and later forced. Looks can fail, and the caller can hold this process at any
- * moment. So there are a few more rounds after the time, but the call must also end: a
- * process that is found too late can remain, and is then in the result.
+ * a group whose members are not known. Some of them can have ended since the last look.
+ * Each process is first asked and later forced. Looks can fail, and the caller can hold
+ * this process at any moment. So there are a few more rounds after the time, but the call
+ * must also end: a process that is found too late can remain, and is then in the result.
  */
 async function endFamily(family) {
   const begin = performance.now();
   // It can know a child that has lost its parent since then.
   await family.looking;
   const asked = new Set();
-  const forced = new Set();
   for (let lateRounds = 0; ; await wait(POLL_MS)) {
     // A slow look must not delay the next step.
     const before = performance.now() - begin;
@@ -214,11 +212,7 @@ async function endFamily(family) {
     const left = [...targets, ...unsure];
     if (left.length === 0) return [];
     const time = performance.now() - begin;
-    const isOver = left.every((pid) => forced.has(pid))
-      ? time >= GIVE_UP_AFTER_MS
-      : lateRounds >= 3 && time >= END_AFTER_MS;
-    // The table can still show a process that has ended since then, also the agent.
-    if (isOver) return left.filter(exists);
+    if (lateRounds >= 3 && time >= END_AFTER_MS) return left;
     const isLate = time >= FORCE_AFTER_MS;
     if (isLate) lateRounds++;
     for (const pid of targets) {
@@ -227,7 +221,6 @@ async function endFamily(family) {
         asked.add(pid);
       } else if (isLate) {
         send(pid, "SIGKILL");
-        forced.add(pid);
       }
     }
   }

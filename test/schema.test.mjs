@@ -115,6 +115,13 @@ test("a schema that is nested too deeply is refused, also in a definition", () =
   }
 });
 
+test("the clock is read for every part of a comparison", (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now++);
+  const list = Array.from({ length: 5_000 }, (_, index) => index);
+  assert.match(checkValue(object({ a: { const: list } }), { a: list }), /too much work/);
+});
+
 test("the time ends also when each value takes long to compare", () => {
   const value = { list: Array.from({ length: 600_000 }, (_, index) => index) };
   const other = { list: [...value.list.slice(0, -1), "x"] };
