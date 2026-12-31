@@ -280,6 +280,15 @@ function ignoreFailures(value) {
   for (const promise of findPromises(value)) Promise.resolve(promise).catch(() => {});
 }
 
+/** Returns undefined for a property that throws. */
+function readProperty(object, name) {
+  try {
+    return object?.[name];
+  } catch {
+    return undefined;
+  }
+}
+
 /** Finds promises also inside of lists and objects. */
 function findPromises(value) {
   const promises = [];
@@ -287,12 +296,8 @@ function findPromises(value) {
   const found = new Set([value]);
   for (const item of found) {
     if (typeof item !== "object" || !item || ArrayBuffer.isView(item)) continue;
-    try {
-      if (typeof item.then === "function") promises.push(item);
-      else for (const inner of Object.values(item)) found.add(inner);
-    } catch {
-      // A property that cannot be read is found again when its value is needed.
-    }
+    if (typeof readProperty(item, "then") === "function") promises.push(item);
+    else for (const name of Object.keys(item)) found.add(readProperty(item, name));
   }
   return promises;
 }
@@ -300,14 +305,14 @@ function findPromises(value) {
 /** Accepts only what the contract allows, because this comes from outside the library. */
 function checkOutcome(outcome) {
   const text = (value) => (typeof value === "string" ? value : undefined);
-  const { usage, error } = outcome ?? {};
   ignoreFailures(outcome);
+  const { error } = outcome ?? {};
   const checked = {
     text: text(outcome?.text) ?? "",
-    model: text(outcome?.model) || undefined,
-    conversation: text(outcome?.conversation),
+    model: text(readProperty(outcome, "model")) || undefined,
+    conversation: text(readProperty(outcome, "conversation")),
     // Only plain JSON, which looks the same wherever it is printed.
-    usage: JSON.parse(jsonOf(usage) ?? "null") ?? undefined,
+    usage: JSON.parse(jsonOf(readProperty(outcome, "usage")) ?? "null") ?? undefined,
   };
   const malformed = outcome?.text !== undefined && text(outcome.text) === undefined;
   if (error || malformed) {
@@ -356,6 +361,22 @@ function limitText(text) {
   return { text: kept, cut: true };
 }
 
+/** Reads one file after the other, so that never more than the limit is in the memory. */
+async function readInstructions({ question, instructions }) {
+  const texts = [];
+  let rest = MAX_QUESTION_BYTES - Buffer.byteLength(question);
+  for (const path of instructions) {
+    const text = await readTextFile(path, rest).catch(() => {
+      throw new WrongUse(`file cannot be read: ${path}`);
+    });
+    rest = text === null ? -1 : rest - Buffer.byteLength(text);
+    if (rest < 0) break;
+    texts.push(text);
+  }
+  if (rest < 0) throw new WrongUse("the question and its instruction files have more than 8 MB");
+  return texts;
+}
+
 /** Asks one question. Resolves with a result, also when the agent fails. */
 export async function ask(input) {
   const options = readOptions(input);
@@ -366,22 +387,7 @@ export async function ask(input) {
   const values = options.passEnv.map((name) => process.env[name]);
   const folders = await Promise.all(options.folders.map((path) => realPath(path, "folder")));
   const images = await Promise.all(options.images.map((path) => realPath(path, "image")));
-  const instructions = await Promise.all(
-    options.instructions.map(async (path) => {
-      try {
-        return await readTextFile(path);
-      } catch {
-        throw new WrongUse(`file cannot be read: ${path}`);
-      }
-    }),
-  );
-  const size = [options.question, ...instructions].reduce(
-    (sum, text) => sum + Buffer.byteLength(text),
-    0,
-  );
-  if (size > MAX_QUESTION_BYTES) {
-    throw new WrongUse("the question and its instruction files have more than 8 MB");
-  }
+  const instructions = await readInstructions(options);
   const isPrivate = privacyCheck({ question: options.question, instructions, values });
 
   const result = {
@@ -682,9 +688,16 @@ async function askRemote(adapter, call, { deadline, signal, onStart }) {
   const cancel = () => stop("cancelled");
   signal?.addEventListener("abort", cancel, { once: true });
   try {
-    const answer = (async () => checkOutcome(await adapter.request(call, control.signal)))().catch(
-      (error) => checkOutcome({ error: { text: textOf(error) } }),
-    );
+    let endedAt = Infinity;
+    const answer = (async () => {
+      const request = (async () => adapter.request(call, control.signal))();
+      // The request ends here, also when the check of its outcome takes long.
+      const outcome = await request.finally(() => {
+        endedAt = performance.now();
+        clearTimeout(timer);
+      });
+      return checkOutcome(outcome);
+    })().catch((error) => checkOutcome({ error: { text: textOf(error) } }));
     onStart();
     await Promise.race([answer, stopped]);
     // An adapter that ends properly after the abort can still report what it has.
@@ -692,7 +705,7 @@ async function askRemote(adapter, call, { deadline, signal, onStart }) {
       deadline: performance.now() + READ_TIMEOUT_MS,
     });
     // Busy code can delay the timer, but not the end of the time.
-    if (performance.now() >= deadline) stop("timed-out");
+    if (Math.min(endedAt, performance.now()) >= deadline) stop("timed-out");
     return { agentState: code ? "stopped" : "ended", code, outcome };
   } finally {
     clearTimeout(timer);

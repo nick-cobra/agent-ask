@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
@@ -692,7 +700,13 @@ test("a forgotten await in an adapter does not end the program", async (t) => {
   const read = async () => {
     await new Promise((resolve) => setTimeout(resolve, 1_000));
     isRead = true;
-    return { text: "a", usage: { tokens: late() } };
+    const usage = {
+      get cost() {
+        throw new Error("no");
+      },
+      tokens: late(),
+    };
+    return { text: "a", usage };
   };
   const slow = await ask({ adapter: standInAdapter({ record }, { read }), question: "Q" });
   assert.deepEqual([slow.failure.code, isRead], ["timed-out", false]);
@@ -703,14 +717,40 @@ test("a forgotten await in an adapter does not end the program", async (t) => {
 
 test("a usage that cannot be read does not cost the answer", async (t) => {
   const { record } = testFolder(t);
-  const usage = {
-    get tokens() {
-      throw new Error("no");
-    },
-  };
-  const adapter = standInAdapter({ record }, { read: () => ({ text: "a", usage }) });
-  const result = await ask({ adapter, question: "Q" });
-  assert.deepEqual([result.answer, result.usage], ["a", null]);
+  const unreadable = (name, more) =>
+    Object.defineProperty({ ...more }, name, {
+      enumerable: true,
+      get() {
+        throw new Error("no");
+      },
+    });
+  const outcomes = [{ text: "a", usage: unreadable("tokens") }];
+  for (const name of ["usage", "model", "conversation"]) {
+    outcomes.push(unreadable(name, { text: "a" }));
+  }
+  for (const outcome of outcomes) {
+    const local = standInAdapter({ record }, { read: () => outcome });
+    const remote = { name: "a", supports: local.supports, request: () => outcome };
+    for (const adapter of [local, remote]) {
+      const result = await ask({ adapter, question: "Q" });
+      assert.deepEqual([result.answer, result.usage], ["a", null]);
+    }
+  }
+  // What says whether there is an answer must be readable.
+  for (const name of ["text", "error"]) {
+    const adapter = standInAdapter({ record }, { read: () => unreadable(name, { text: "a" }) });
+    assert.equal((await ask({ adapter, question: "Q" })).failure?.code, "other");
+  }
+});
+
+test("an instruction file that is too large is not read to its end", async (t) => {
+  const { folder, record } = testFolder(t);
+  const file = join(folder, "rules");
+  writeFileSync(file, "");
+  // Larger than the longest text of Node.js. It takes no space on the disk.
+  truncateSync(file, 600 * 1024 ** 2);
+  const options = { question: "Q", instructions: [file] };
+  await assert.rejects(ask({ adapter: standInAdapter({ record }), ...options }), /more than 8 MB/);
 });
 
 test("the time starts after the files of the caller were read", async (t) => {
@@ -1153,6 +1193,16 @@ test("over HTTP, the state says how the call ended", async () => {
     assert.deepEqual([result.failure.code, result.failure.agentState], [code, state]);
     assert.deepEqual([result.agentVersion, result.remainingProcesses], [null, []]);
   }
+});
+
+test("over HTTP, the check of an outcome does not use the time of the request", async (t) => {
+  const now = performance.now.bind(performance);
+  let pause = 0;
+  t.mock.method(performance, "now", () => now() + pause);
+  const { supports } = standInAdapter({});
+  const usage = { toJSON: () => (pause = 60_000) };
+  const adapter = { name: "a", supports, request: () => ({ text: "a", usage }) };
+  assert.equal((await ask({ adapter, question: "Q", timeoutMs: 30_000 })).ok, true);
 });
 
 test("over HTTP, an answer after the time is over does not count", async () => {
