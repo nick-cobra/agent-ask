@@ -326,7 +326,8 @@ async function readOutcome(program, run, call) {
   const error = { text: run.stderr };
   const unread = () => ({ ...checkOutcome({ text: run.stdout, error }), unread: true });
   try {
-    // Everything is there already, so this must not hold the call.
+    // Everything is there already, so a reader that waits must not hold the call. One that
+    // works without a pause cannot be stopped, and its answer is complete when it returns.
     const { value: outcome, code } = await withinCall(
       (async () => {
         const answer = await program.read({ ...run, call });
@@ -578,7 +579,8 @@ async function askProgram({ program }, call, { environment, deadline, signal, on
     const prepared = await (async () => readStart(await program.prepare(call)))().catch((error) =>
       readStart({ error: { text: textOf(error) } }),
     );
-    // An update can replace the program after its version was read.
+    // An update can replace the program after its version was read. The system starts a
+    // program by its path, so one that is replaced after this look is not noticed.
     return { prepared, replaced: (await fileIdentity(found.command)) !== found.identity };
   })();
   const { value, code } = await withinCall(preparing, { deadline, signal });

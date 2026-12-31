@@ -1348,12 +1348,12 @@ test("over HTTP, an answer that onStart itself brings too late does not count", 
   let answer;
   const request = () => new Promise((resolve) => (answer = () => resolve({ text: "a" })));
   const adapter = { name: "a", supports, request };
-  const onStart = () => {
-    pause = 60_000;
-    answer();
-  };
-  const { failure } = await ask({ adapter, question: "Q", onStart, timeoutMs: 30_000 });
-  assert.equal(failure?.code, "timed-out");
+  const pass = () => (pause += 60_000);
+  // Nothing shows the order of the two, so the whole time of "onStart" counts.
+  for (const onStart of [() => (pass(), answer()), () => (answer(), pass())]) {
+    const { failure } = await ask({ adapter, question: "Q", onStart, timeoutMs: 30_000 });
+    assert.equal(failure?.code, "timed-out");
+  }
 });
 
 test("over HTTP, onStart comes before the end of every request that waits", async (t) => {
@@ -1395,6 +1395,17 @@ test("over HTTP, an answer after the time is over does not count", async () => {
   const { failure } = await ask({ adapter, question: "Q", timeoutMs: 200 });
   assert.equal(failure.code, "timed-out");
   assert.equal(failure.uncheckedText, "late");
+});
+
+test("the answer of a reader that works for long without a pause counts", async (t) => {
+  const { record } = testFolder(t);
+  const read = ({ stdout }) => {
+    const end = Date.now() + 800;
+    while (Date.now() < end);
+    return { text: stdout };
+  };
+  const adapter = standInAdapter({ record, output: "a" }, { read });
+  assert.equal((await ask({ adapter, question: "Q" })).answer, "a");
 });
 
 test("a reader that hangs does not hold the call", async (t) => {

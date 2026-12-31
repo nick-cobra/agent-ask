@@ -39,6 +39,8 @@ An adapter has either `program` or `request`.
 | `prepare(call)`          | Returns how to start the agent.                                                                           |
 | `read(run)`              | Returns what the agent answered.                                                                          |
 
+Just before the start, the core looks whether an update has replaced the program since its version was read. The system starts a program by its path, so a replacement in the moment after this look is not noticed.
+
 `prepare` gets:
 
 | Field                       | Meaning                                                         |
@@ -66,6 +68,8 @@ When the agent cannot be asked, for example because nobody is signed in, `prepar
 | `conversation` | The ID of the conversation, if the agent reports it. |
 | `usage`        | What the agent says about its use, unchanged.        |
 | `error`        | Only after a failure: `{ code, text }`.              |
+
+Half a second is the limit for a promise. A reader that works without a pause cannot be stopped, so its answer counts also when it takes longer.
 
 All of this is plain data. A property must not give a new value each time it is read, and nothing in it may be a promise.
 
