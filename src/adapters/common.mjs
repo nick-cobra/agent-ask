@@ -1,5 +1,5 @@
-import { copyFile, mkdir } from "node:fs/promises";
-import { extname, join } from "node:path";
+import { copyFile, lstat, mkdir } from "node:fs/promises";
+import { extname, join, relative, sep } from "node:path";
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
@@ -34,4 +34,26 @@ export async function copyImages({ images, privateFolder }) {
   });
   await Promise.all(images.map((image, index) => copyFile(image, copies[index])));
   return { folder, copies };
+}
+
+/** Something else in this place could open the folder for others, or bring settings into the call. */
+export async function createFolder(path) {
+  await mkdir(path, { recursive: true, mode: 0o700 });
+  const found = await lstat(path);
+  const isOwn = found.uid === process.getuid() && (found.mode & 0o077) === 0;
+  if (!found.isDirectory() || !isOwn) {
+    throw new Error(`This is not a folder for the user only: ${path}`);
+  }
+}
+
+/**
+ * Creates a folder inside `~/.agent-ask`. The folders above it are checked too,
+ * because someone who can change one of them could replace the kept one.
+ */
+export async function createKeptFolder(home, path) {
+  let folder = home;
+  for (const name of relative(home, path).split(sep)) {
+    folder = join(folder, name);
+    await createFolder(folder);
+  }
 }
