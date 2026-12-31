@@ -5,6 +5,8 @@ All notable changes to this library are recorded here. Releases are tagged
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-31
+
 - Add `agent-ask check --agent NAME`. It tests the limits of an installed agent on this computer, and with `--with-model` also with its real model.
 - Add the package with the command `agent-ask` and the function `ask`. Both ask one question through an adapter, with a time limit, a clean environment, a checked answer and an end for every process that the agent started.
 - Add the contract for adapters, with an example for a local program and one for an agent over HTTP.
