@@ -303,10 +303,10 @@ function findPromises(value) {
 }
 
 /** Accepts only what the contract allows, because this comes from outside the library. */
-function checkOutcome(outcome) {
+function checkOutcome(outcome, defaultError) {
   const text = (value) => (typeof value === "string" ? value : undefined);
   ignoreFailures(outcome);
-  const { error } = outcome ?? {};
+  const error = outcome?.error || defaultError;
   const checked = {
     text: text(outcome?.text) ?? "",
     model: text(readProperty(outcome, "model")) || undefined,
@@ -338,8 +338,7 @@ async function readOutcome(program, run, call) {
     );
     if (code) return { ...unread(), late: true };
     // A failed program never gives an answer, also when its adapter missed the failure.
-    const failed = run.exitCode !== 0 && !outcome?.error;
-    return checkOutcome(failed ? { ...outcome, error } : outcome);
+    return checkOutcome(outcome, run.exitCode !== 0 ? error : undefined);
   } catch {
     // An agent that fails or is stopped can leave output that its adapter cannot read.
     return unread();
@@ -671,6 +670,15 @@ function watchCaller({ signal, onStart }) {
   return caller;
 }
 
+/** Returns the promise of the adapter itself, so that its end is noticed at once. */
+function startRequest(adapter, call, signal) {
+  try {
+    return Promise.resolve(adapter.request(call, signal));
+  } catch (error) {
+    return Promise.reject(error);
+  }
+}
+
 async function askRemote(adapter, call, { deadline, signal, onStart }) {
   // Both can have happened before anything listened.
   if (signal?.aborted) return { agentState: "never-started", code: "cancelled" };
@@ -680,32 +688,34 @@ async function askRemote(adapter, call, { deadline, signal, onStart }) {
   const stopped = new Promise((resolve) => {
     control.signal.addEventListener("abort", () => resolve({}), { once: true });
   });
+  let isEnded = false;
   const stop = (reason) => {
+    if (isEnded) return;
     code ??= reason;
     control.abort();
+  };
+  // The request ends with its promise, whatever happens while its outcome is checked.
+  const end = () => {
+    // Busy code can delay the timer, but not the end of the time.
+    if (performance.now() >= deadline) stop("timed-out");
+    isEnded = true;
   };
   const timer = setTimeout(() => stop("timed-out"), deadline - performance.now());
   const cancel = () => stop("cancelled");
   signal?.addEventListener("abort", cancel, { once: true });
   try {
-    let endedAt = Infinity;
-    const answer = (async () => {
-      const request = (async () => adapter.request(call, control.signal))();
-      // The request ends here, also when the check of its outcome takes long.
-      const outcome = await request.finally(() => {
-        endedAt = performance.now();
-        clearTimeout(timer);
-      });
-      return checkOutcome(outcome);
-    })().catch((error) => checkOutcome({ error: { text: textOf(error) } }));
+    const answer = startRequest(adapter, call, control.signal)
+      .finally(end)
+      .then((outcome) => checkOutcome(outcome))
+      .catch((error) => checkOutcome({ error: { text: textOf(error) } }));
+    // An answer that is there at once has ended before anything that the caller does now.
+    await null;
     onStart();
     await Promise.race([answer, stopped]);
     // An adapter that ends properly after the abort can still report what it has.
     const { value: outcome = checkOutcome() } = await withinCall(answer, {
       deadline: performance.now() + READ_TIMEOUT_MS,
     });
-    // Busy code can delay the timer, but not the end of the time.
-    if (Math.min(endedAt, performance.now()) >= deadline) stop("timed-out");
     return { agentState: code ? "stopped" : "ended", code, outcome };
   } finally {
     clearTimeout(timer);

@@ -736,6 +736,11 @@ test("a usage that cannot be read does not cost the answer", async (t) => {
       assert.deepEqual([result.answer, result.usage], ["a", null]);
     }
   }
+  // Also when the program failed, and the adapter did not notice it.
+  const partial = unreadable("usage", { text: "half", conversation: "c-1" });
+  const failed = standInAdapter({ record, output: "all", exitCode: 1 }, { read: () => partial });
+  const result = await ask({ adapter: failed, question: "Q", keep: true });
+  assert.deepEqual([result.failure.uncheckedText, result.conversation], ["half", "c-1"]);
   // What says whether there is an answer must be readable.
   for (const name of ["text", "error"]) {
     const adapter = standInAdapter({ record }, { read: () => unreadable(name, { text: "a" }) });
@@ -749,8 +754,29 @@ test("an instruction file that is too large is not read to its end", async (t) =
   writeFileSync(file, "");
   // Larger than the longest text of Node.js. It takes no space on the disk.
   truncateSync(file, 600 * 1024 ** 2);
-  const options = { question: "Q", instructions: [file] };
-  await assert.rejects(ask({ adapter: standInAdapter({ record }), ...options }), /more than 8 MB/);
+  const { open } = fsPromises;
+  const streams = [];
+  t.mock.method(fsPromises, "open", async (...args) => {
+    const handle = await open(...args);
+    const { createReadStream } = handle;
+    handle.createReadStream = (options) => {
+      streams.push(createReadStream.call(handle, options));
+      return streams.at(-1);
+    };
+    return handle;
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  const adapter = standInAdapter({ record });
+  for (const question of ["Q", "a".repeat(EIGHT_MB)]) {
+    const pending = ask({ adapter, question, instructions: [file] });
+    await assert.rejects(pending, /more than 8 MB/);
+    // One byte more shows that the file is too large.
+    assert.equal(streams.at(-1).bytesRead, EIGHT_MB - question.length + 1);
+  }
 });
 
 test("the time starts after the files of the caller were read", async (t) => {
@@ -1203,6 +1229,29 @@ test("over HTTP, the check of an outcome does not use the time of the request", 
   const usage = { toJSON: () => (pause = 60_000) };
   const adapter = { name: "a", supports, request: () => ({ text: "a", usage }) };
   assert.equal((await ask({ adapter, question: "Q", timeoutMs: 30_000 })).ok, true);
+});
+
+test("over HTTP, nothing changes the state of a request that has ended", async (t) => {
+  const { supports } = standInAdapter({});
+  const control = new AbortController();
+  const request = () =>
+    new Promise((resolve) =>
+      setImmediate(() => {
+        resolve({ text: "a" });
+        queueMicrotask(() => control.abort());
+      }),
+    );
+  const { signal } = control;
+  const first = await ask({ adapter: { name: "a", supports, request }, question: "Q", signal });
+  assert.deepEqual([first.ok, signal.aborted], [true, true]);
+
+  const now = performance.now.bind(performance);
+  let pause = 0;
+  t.mock.method(performance, "now", () => now() + pause);
+  const atOnce = { name: "a", supports, request: async () => ({ text: "a" }) };
+  const onStart = () => (pause = 60_000);
+  const second = await ask({ adapter: atOnce, question: "Q", onStart, timeoutMs: 30_000 });
+  assert.equal(second.ok, true);
 });
 
 test("over HTTP, an answer after the time is over does not count", async () => {

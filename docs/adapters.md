@@ -67,6 +67,8 @@ When the agent cannot be asked, for example because nobody is signed in, `prepar
 | `usage`        | What the agent says about its use, unchanged.        |
 | `error`        | Only after a failure: `{ code, text }`.              |
 
+All of this is plain data. A property must not give a new value each time it is read, and nothing in it may be a promise.
+
 `error.code` is `signed-out`, `limit-reached`, `model-not-available` or `conversation-not-found`. Without a code, the failure is `other`. An exit code other than 0 is always a failure, also when `read` returns no `error`. The core gives the last line of `error.text` to the caller. When this line contains the question or other private text, the caller gets nothing of it.
 
 ## An agent without a local program
