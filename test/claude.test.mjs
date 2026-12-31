@@ -322,6 +322,7 @@ test("every model that answered is named once, also without a requested one", as
       const { failure, answeredModel } = await ask({ ...call, model });
       const got = [failure?.code, answeredModel];
       assert.deepEqual(got, ["model-not-available", `${first}, ${last}`], `${name}: ${model}`);
+      assert.match(failure.message, /or another one answered too/);
     }
   }
 });

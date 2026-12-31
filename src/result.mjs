@@ -5,7 +5,7 @@ const MESSAGES = {
   "version-not-supported": "This version of the agent is not known to be safe on this system.",
   "signed-out": "The agent is not signed in.",
   "limit-reached": "The usage limit of the agent is reached.",
-  "model-not-available": "The requested model did not answer.",
+  "model-not-available": "The requested model did not answer, or another one answered too.",
   "timed-out": "The agent did not answer in time.",
   cancelled: "The call was cancelled.",
   "schema-not-supported": "The schema cannot be used.",
