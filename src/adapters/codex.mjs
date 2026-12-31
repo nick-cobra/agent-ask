@@ -162,7 +162,11 @@ async function prepare(call) {
   args.push("-");
   // Nobody can put a file there between this look and the start.
   await chmod(cwd, 0o500);
-  await checkEmpty(cwd);
+  await checkEmpty(cwd).catch(async (error) => {
+    // The user must be able to remove what is there.
+    await chmod(cwd, 0o700);
+    throw error;
+  });
   // Codex also looks for personal skills in the home folder of the user.
   return { args, cwd, env: { CODEX_HOME: settings, HOME: settings } };
 }

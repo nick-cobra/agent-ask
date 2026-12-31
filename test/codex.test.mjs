@@ -191,7 +191,7 @@ test("a kept working folder with a file in it is refused", async (t) => {
       assert.ok(failure.agentError.endsWith(`but it has ${shown}: ${work}`), failure.agentError);
     }
     assert.equal(readFileSync(file, "utf8"), "private");
-    chmodSync(work, 0o700);
+    // After the refusal, the user can remove it without more steps.
     rmSync(file);
   }
   assert.equal(starts().length, 1);
