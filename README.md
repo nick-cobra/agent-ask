@@ -79,7 +79,7 @@ else console.error(result.failure.code, result.failure.message);
 | `ok`                 | true for an answer                                                              |
 | `answer`             | the text, or the JSON value when there is a schema                              |
 | `failure`            | after a failure: `code`, `message`, `agentState`, `agentError`, `uncheckedText` |
-| `answeredModel`      | the model that answered, `a, b` when two did, or `not reported`                 |
+| `answeredModel`      | the model that answered, all in order (`a, b`) if several, or `not reported`    |
 | `agentVersion`       | the version of the agent                                                        |
 | `usage`              | what the agent says about its use, unchanged                                    |
 | `conversation`       | the ID of a kept conversation                                                   |
