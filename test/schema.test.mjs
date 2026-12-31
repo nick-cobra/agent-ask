@@ -515,9 +515,11 @@ test("private text in the message about a schema leaves only the fixed words", a
   for (const [question, name] of [
     ["mismatch: The answer does not match the schema. #/id", "id"],
     ["answer", "answer"],
+    // The quote that ends the field in the printed JSON is not one of the fixed words.
+    ['schema."', 'schema."'],
   ]) {
     const { failure } = await ask({
-      adapter: standInAdapter({ record, output: `{"${name}":"x"}` }),
+      adapter: standInAdapter({ record, output: JSON.stringify({ [name]: "x" }) }),
       question,
       schema: object({ [name]: { type: "integer" } }),
     });

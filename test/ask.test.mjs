@@ -932,8 +932,9 @@ test("private text that only the printed JSON has is found", async () => {
   };
   assert.equal(await errorFor("blocked\\taccess", "no: blocked\taccess"), "");
   assert.equal(await errorFor("blocked\\naccess", "no: blocked\taccess"), "no: blocked\taccess");
-  assert.equal(await errorFor('"blocked"', "blocked"), "");
+  // The quotes around the field are signs of the JSON, not a part of its text.
   assert.equal(await errorFor('"', "no quote"), "no quote");
+  assert.equal(await errorFor('blocked"', "blocked"), "blocked");
   // The words of the library do not count, in this form and as they are.
   assert.equal(await errorFor("\\n", "blocked"), "blocked");
   const { failure } = await ask({

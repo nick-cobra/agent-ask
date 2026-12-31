@@ -723,7 +723,8 @@ async function askRemote(adapter, call, { deadline, signal, onStart }) {
     signal?.addEventListener("abort", cancel, { once: true });
     if (signal?.aborted) cancel();
     // An answer that was there at once has ended before this, however long it takes.
-    // One that comes during "onStart" ends after the next line in the queue.
+    // One that comes during "onStart" ends after the next line in the queue. Nothing shows
+    // when it came, so the whole time of "onStart" counts.
     timeBeforeStart = performance.now();
     queueMicrotask(() => (timeBeforeStart = null));
     onStart();

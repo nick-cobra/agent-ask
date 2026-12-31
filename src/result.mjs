@@ -70,6 +70,9 @@ function listPrivateTexts({ question, instructions, values }) {
   return [...new Set([...whole, ...lines])].filter(Boolean);
 }
 
+/** The text as it stands between the quotes of a JSON string. */
+const insideJson = (text) => JSON.stringify(text).slice(1, -1);
+
 /** Reads the escapes of JSON once. */
 function readEscapes(text) {
   const controls = { b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
@@ -96,8 +99,8 @@ export function privacyCheck(secrets) {
     const end = performance.now() + MAX_CHECK_MS;
     texts ??= listPrivateTexts(secrets);
     // The first layer is the text as "--json" prints it.
-    let known = JSON.stringify(words);
-    for (let layer = JSON.stringify(text); ;) {
+    let known = insideJson(words);
+    for (let layer = insideJson(text); ;) {
       for (const item of texts) {
         if (layer.includes(item) && countIn(layer, item) > countIn(known, item)) return true;
         if (performance.now() > end) return true;
