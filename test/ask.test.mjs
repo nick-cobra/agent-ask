@@ -1238,30 +1238,57 @@ test("over HTTP, the check of an outcome does not use the time of the request", 
 
 test("over HTTP, nothing changes the state of a request that has ended", async (t) => {
   const { supports } = standInAdapter({});
-  const control = new AbortController();
-  const request = () =>
-    new Promise((resolve) =>
-      setImmediate(() => {
-        resolve({ text: "a" });
-        queueMicrotask(() => control.abort());
-      }),
-    );
-  const { signal } = control;
-  const first = await ask({ adapter: { name: "a", supports, request }, question: "Q", signal });
-  assert.deepEqual([first.ok, signal.aborted], [true, true]);
+  const settle = (then) => (resolve) =>
+    setImmediate(() => {
+      resolve({ text: "a" });
+      then();
+    });
+  for (const isLater of [false, true]) {
+    const control = new AbortController();
+    const abort = () => (isLater ? queueMicrotask(() => control.abort()) : control.abort());
+    const adapter = { name: "a", supports, request: () => new Promise(settle(abort)) };
+    const { ok } = await ask({ adapter, question: "Q", signal: control.signal });
+    assert.deepEqual([ok, control.signal.aborted], [true, true]);
+  }
 
   const now = performance.now.bind(performance);
   let pause = 0;
   t.mock.method(performance, "now", () => now() + pause);
-  const onStart = () => (pause += 60_000);
-  for (const steps of [0, 1, 20]) {
-    const atOnce = async () => {
-      for (let step = 0; step < steps; step++) await null;
+  const atOnce = { name: "a", supports, request: async () => ({ text: "a" }) };
+  const control = new AbortController();
+  const onStart = () => {
+    pause = 60_000;
+    control.abort();
+  };
+  const options = { question: "Q", onStart, timeoutMs: 30_000, signal: control.signal };
+  assert.equal((await ask({ adapter: atOnce, ...options })).ok, true);
+});
+
+test("over HTTP, onStart comes before the end of every request that waits", async (t) => {
+  const { supports } = standInAdapter({});
+  const now = performance.now.bind(performance);
+  let pause = 0;
+  t.mock.method(performance, "now", () => now() + pause);
+  const waits = [() => null, () => new Promise((resolve) => setImmediate(resolve))];
+  for (const wait of waits) {
+    let isEnded = false;
+    const request = async () => {
+      await wait();
+      isEnded = true;
       return { text: "a" };
     };
-    const adapter = { name: "a", supports, request: atOnce };
-    const second = await ask({ adapter, question: "Q", onStart, timeoutMs: 30_000 });
-    assert.equal(second.ok, true);
+    const adapter = { name: "a", supports, request };
+    const control = new AbortController();
+    const cancel = () => {
+      assert.equal(isEnded, false);
+      control.abort();
+    };
+    const { signal } = control;
+    const cancelled = await ask({ adapter, question: "Q", onStart: cancel, signal });
+    assert.equal(cancelled.failure?.code, "cancelled");
+    const onStart = () => (pause += 60_000);
+    const late = await ask({ adapter, question: "Q", onStart, timeoutMs: 30_000 });
+    assert.equal(late.failure?.code, "timed-out");
   }
 });
 
@@ -1402,8 +1429,10 @@ test("a wrong use throws a TypeError and starts nothing", async (t) => {
     { question: "a".repeat(EIGHT_MB + 1) },
     { ...long, instructions: [half, half] },
     { question: "a".repeat(EIGHT_MB + 1), instructions: [half] },
-  ])
-    await assert.rejects(ask({ adapter, ...options }), /more than 8 MB/);
+  ]) {
+    const expected = { name: "TypeError", message: /more than 8 MB/ };
+    await assert.rejects(ask({ adapter, ...options }), expected);
+  }
   assert.equal(
     (await ask({ adapter, ...long, signal: AbortSignal.abort() })).failure.code,
     "cancelled",

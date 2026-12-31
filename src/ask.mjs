@@ -695,22 +695,25 @@ async function askRemote(adapter, call, { deadline, signal, onStart }) {
     control.abort();
   };
   // The request ends with its promise, whatever happens while its outcome is checked.
+  let timeBeforeStart = null;
   const end = () => {
     // Busy code can delay the timer, but not the end of the time.
-    if (performance.now() >= deadline) stop("timed-out");
+    if ((timeBeforeStart ?? performance.now()) >= deadline) stop("timed-out");
     isEnded = true;
   };
   const timer = setTimeout(() => stop("timed-out"), deadline - performance.now());
-  const cancel = () => stop("cancelled");
+  // When the promise has settled just before, its end comes first in the queue.
+  const cancel = () => queueMicrotask(() => stop("cancelled"));
   signal?.addEventListener("abort", cancel, { once: true });
   try {
     const answer = startRequest(adapter, call, control.signal)
       .finally(end)
       .then((outcome) => checkOutcome(outcome))
       .catch((error) => checkOutcome({ error: { text: textOf(error) } }));
-    // By then, every answer that needs no waiting has ended before the caller does anything.
-    await new Promise((resolve) => setImmediate(resolve));
+    // An answer that was there at once has ended before this, however long it takes.
+    timeBeforeStart = performance.now();
     onStart();
+    queueMicrotask(() => (timeBeforeStart = null));
     await Promise.race([answer, stopped]);
     // An adapter that ends properly after the abort can still report what it has.
     const { value: outcome = checkOutcome() } = await withinCall(answer, {
