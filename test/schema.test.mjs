@@ -550,8 +550,10 @@ test("private text is found as JSON at any depth, and what takes too long counts
     assert.equal(isPrivate(text), true);
   for (const text of ["", "first", "long", 'a "word" in C:\\new'])
     assert.equal(isPrivate(text), false);
-  assert.equal(isPrivate("a".repeat(64_000)), false);
-  assert.equal(isPrivate("a".repeat(64_001)), true);
+  for (const character of ["a", "😀"]) {
+    assert.equal(isPrivate(character.repeat(64_000)), false);
+    assert.equal(isPrivate(character.repeat(64_001)), true);
+  }
   // Each reading of this text removes only one level.
   const slow = `\\u005c${"u005c".repeat(12_000)}`;
   let now = 0;

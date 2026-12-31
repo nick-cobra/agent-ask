@@ -206,6 +206,15 @@ test("a known process is reported without the number of its group", async (t) =>
   });
   assert.deepEqual(signals[0], ["group", "SIGTERM"]);
   assert.deepEqual(remaining, [999_999]);
+
+  // A process outside of the group says nothing about what is left in the group.
+  let root;
+  const other = await runWithTable(t, {
+    during: (pid) => row((root = pid), 1, pid) + row(999_999, pid, 999_999),
+    later: () => null,
+    exists: () => true,
+  });
+  assert.deepEqual(other.remaining.toSorted(), [root, 999_999].toSorted());
 });
 
 test("a failed look between the request and the force does not leave a process", async (t) => {

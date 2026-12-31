@@ -710,6 +710,7 @@ async function askRemote(adapter, call, { deadline, signal, onStart }) {
       .then((outcome) => checkOutcome(outcome))
       .catch((error) => checkOutcome({ error: { text: textOf(error) } }));
     // Only now, because the function can settle its promise and then abort before it returns.
+    // Nothing shows the order of these two, so an answer that is there counts.
     signal?.addEventListener("abort", cancel, { once: true });
     if (signal?.aborted) cancel();
     // An answer that was there at once has ended before this, however long it takes.

@@ -115,6 +115,7 @@ export function exists(pid) {
 class Family {
   #known = new Map();
   #living = [];
+  #inGroup = new Set();
   // The number of the ended agent belongs to another program now.
   #rootIsOther = false;
   /** The look that has not ended yet, or null. */
@@ -122,6 +123,11 @@ class Family {
 
   constructor(root) {
     this.root = root;
+  }
+
+  /** Says whether a process was in the group of the agent when a look found it. */
+  wasInGroup(pid) {
+    return this.#inGroup.has(pid);
   }
 
   hasGroup() {
@@ -179,6 +185,7 @@ class Family {
       for (const { pid, parent, group, start, hasEnded } of table) {
         if (hasEnded || living.has(pid) || pid === process.pid) continue;
         const isInGroup = !this.#rootIsOther && (group === this.root || pid === this.root);
+        if (isInGroup) this.#inGroup.add(pid);
         if (isInGroup || this.#known.get(pid) === start || living.has(parent)) {
           living.add(pid);
           this.#known.set(pid, start);
@@ -213,9 +220,9 @@ async function endFamily(family) {
     if (left.length === 0) return [];
     const time = performance.now() - begin;
     if (lateRounds >= 3 && time >= END_AFTER_MS) {
-      // The number of a group says less than the number of a process that is known.
-      const known = left.filter((pid) => pid > 0);
-      return known.length > 0 ? known : left;
+      // The number of the group says less than the number of a known process in it.
+      const isNamed = left.some((pid) => family.wasInGroup(pid));
+      return left.filter((pid) => pid > 0 || !isNamed);
     }
     const isLate = time >= FORCE_AFTER_MS;
     if (isLate) lateRounds++;

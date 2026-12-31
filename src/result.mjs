@@ -92,7 +92,7 @@ function countIn(text, part) {
 export function privacyCheck(secrets) {
   let texts;
   return (text, words = "") => {
-    if (text.length > MAX_CHECKED_LENGTH) return true;
+    if (text.length > 2 * MAX_CHECKED_LENGTH || [...text].length > MAX_CHECKED_LENGTH) return true;
     const end = performance.now() + MAX_CHECK_MS;
     texts ??= listPrivateTexts(secrets);
     for (let layer = text; ;) {
