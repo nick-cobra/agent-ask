@@ -1,5 +1,13 @@
+// From https://semver.org: a number has no zero in front, and what follows a "+" does not count.
+const NUMBER = "(0|[1-9]\\d*)";
+const EARLY = "(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)";
+const BUILD = "[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*";
+const VERSION = new RegExp(
+  `^${NUMBER}\\.${NUMBER}\\.${NUMBER}(?:-(${EARLY}(?:\\.${EARLY})*))?(?:\\+${BUILD})?$`,
+);
+
 function parse(version) {
-  const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(version);
+  const match = VERSION.exec(version);
   if (!match) return null;
   return { numbers: match.slice(1, 4).map(Number), early: match[4]?.split(".") ?? null };
 }

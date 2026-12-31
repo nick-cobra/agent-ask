@@ -191,6 +191,21 @@ test("a folder whose path Codex would read as a pattern is refused", async (t) =
   assert.deepEqual(starts(), []);
 });
 
+test("a temporary folder that all programs share stays closed", async (t) => {
+  const { starts } = setUp(t);
+  for (const path of ["/private/tmp", "/private/var/tmp"]) {
+    const { error } = await codex.program.prepare({ folders: [path] });
+    assert.equal(error.code, "option-not-supported");
+    assert.ok(error.text.endsWith(path), error.text);
+  }
+  // On macOS, both have a shorter name too.
+  for (const path of ["/tmp", "/var/tmp"].filter(() => existsSync("/private/tmp"))) {
+    const { failure } = await ask({ adapter: codex, question: "Q", folders: [path] });
+    assert.equal(failure.code, "option-not-supported", path);
+  }
+  assert.deepEqual(starts(), []);
+});
+
 describe("the kept folder", () => {
   const call = { adapter: codex, question: "Is it there?", keep: true };
   const cases = {
@@ -205,12 +220,13 @@ describe("the kept folder", () => {
       const { home, cwd } = starts()[0];
       const other = join(folder, "other");
       mkdirSync(other, { mode: 0o700 });
-      for (const path of [home, cwd, join(home, "..")]) {
+      const above = ["..", "../..", "../../.."].map((path) => join(home, path));
+      for (const path of [home, cwd, ...above]) {
         rmSync(path, { recursive: true });
         replace(path, other);
         const { failure } = await ask(call);
         assert.deepEqual([failure.code, failure.agentState], ["other", "never-started"]);
-        assert.ok(failure.agentError.includes(".agent-ask/codex/"), failure.agentError);
+        assert.ok(failure.agentError.includes(".agent-ask"), failure.agentError);
         rmSync(path, { recursive: true });
         assert.equal((await ask(call)).ok, true);
       }
@@ -400,16 +416,32 @@ describe("a failure is recognised from the text of Codex", () => {
 
 test("another system and an untested version are refused", async (t) => {
   const { starts, play } = setUp(t);
-  for (const version of ["0.179.9", "0.180.0-alpha.5", "0.181.0", "1.180.0", "unknown"]) {
+  for (const version of [
+    "0.179.9",
+    "0.180.0-alpha.5",
+    "0.181.0",
+    "1.180.0",
+    "unknown",
+    "0.0180.0",
+    "0.180.0-alpha.05.1",
+    "0.180.0-",
+  ]) {
     play({ version });
     const { failure } = await ask({ adapter: codex, question: "Q" });
     assert.equal(failure.code, "version-not-supported", version);
   }
+  // What follows the "+" names only the build.
+  for (const version of ["0.180.0-alpha.5.1+build.1", "0.180.1"]) {
+    play({ version });
+    assert.equal((await ask({ adapter: codex, question: "Q" })).ok, true, version);
+  }
+  const before = starts().length;
+  assert.equal(before, 2);
   play({});
   Object.defineProperty(process, "platform", { value: "linux" });
   const { failure } = await ask({ adapter: codex, question: "Q" });
   assert.equal(failure.code, "version-not-supported");
-  assert.deepEqual(starts(), []);
+  assert.equal(starts().length, before);
 });
 
 test("versions are ordered as in Semantic Versioning", () => {

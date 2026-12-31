@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { lstat, mkdir, readlink, realpath, stat, symlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { copyImages, cutLine, wrongConversation } from "./common.mjs";
 import { isTestedVersion } from "./version.mjs";
 
@@ -44,8 +44,11 @@ const FAILURES = [
 const SIGN_IN_HELP =
   "Codex must keep its sign-in in the file auth.json; one in the keychain does not work here";
 
-// A JSON text is also a valid text in TOML, the language of Codex settings.
+// A JSON text is also a valid text in TOML, the language of Codex settings, except
+// for the character DEL. Only a path could contain it, and wrongFolder refuses that.
 const toml = JSON.stringify;
+
+const TEMPORARY = ["/private/tmp", "/private/var/tmp"];
 
 /** The options that limit Codex in every call. */
 export function limits(call) {
@@ -53,8 +56,7 @@ export function limits(call) {
     ":minimal": "read",
     ":workspace_roots": "read",
     // Without these two, both folders stay open for reading and writing.
-    "/private/tmp": "none",
-    "/private/var/tmp": "none",
+    ...Object.fromEntries(TEMPORARY.map((path) => [path, "none"])),
   };
   for (const path of [...call.folders, ...call.images]) files[path] = "read";
   const table = Object.entries(files).map(([path, access]) => `${toml(path)}=${toml(access)}`);
@@ -91,7 +93,8 @@ function keptFolder(home, source) {
 async function createFolder(path) {
   await mkdir(path, { recursive: true, mode: 0o700 });
   const found = await lstat(path);
-  if (!found.isDirectory() || (found.mode & 0o077) !== 0) {
+  const isOwn = found.uid === process.getuid() && (found.mode & 0o077) === 0;
+  if (!found.isDirectory() || !isOwn) {
     throw new Error(`This is not a folder for the user only: ${path}`);
   }
 }
@@ -113,10 +116,12 @@ async function createSettings(folder, source) {
 
 // These characters have a meaning in the settings of Codex, and it has no way to write them.
 function wrongFolder({ folders }) {
+  const refuse = (text) => ({ error: { code: "option-not-supported", text } });
   const folder = folders.find((path) => /[*?[\]\x7f]/.test(path));
-  if (!folder) return null;
-  const text = `Codex cannot open a folder with * ? [ or ] in its path: ${folder}`;
-  return { error: { code: "option-not-supported", text } };
+  if (folder) return refuse(`Codex cannot open a folder with * ? [ or ] in its path: ${folder}`);
+  // Files of other programs and other calls are there. A folder inside it can be given.
+  const shared = folders.find((path) => TEMPORARY.includes(path));
+  return shared ? refuse(`This folder stays closed for Codex: ${shared}`) : null;
 }
 
 async function prepare(call) {
@@ -129,6 +134,10 @@ async function prepare(call) {
   // Codex loads personal instructions from its settings folder, so it gets an own one.
   const base = call.keep ? keptFolder(home, source) : call.privateFolder;
   const settings = join(base, "settings");
+  // Someone who can change a folder above it could replace the kept one.
+  if (call.keep) {
+    for (const path of [dirname(dirname(base)), dirname(base)]) await createFolder(path);
+  }
   await createFolder(base);
   await createSettings(settings, source);
 
