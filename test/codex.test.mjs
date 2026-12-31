@@ -225,7 +225,7 @@ describe("the sign-in", () => {
       writeFileSync(join(source, "auth.json"), "original");
       await ask({ adapter: codex, question: "Q", keep });
       assert.deepEqual(starts().at(-1).settings, { "auth.json": true, "auth.lock": true });
-      assert.equal(readFileSync(join(source, "auth.json"), "utf8"), "renewed original");
+      assert.equal(readFileSync(join(source, "auth.json"), "utf8"), "renewed by Q");
       assert.equal(lstatSync(join(source, "auth.json")).isSymbolicLink(), false);
     }
     const link = join(starts().at(-1).home, "auth.json");
@@ -272,8 +272,8 @@ describe("the sign-in", () => {
     }
     for (const source of sources) {
       const signIn = readFileSync(join(source, "auth.json"), "utf8");
-      assert.equal(signIn, `renewed sign-in of ${source}`);
-      assert.equal(existsSync(join(source, "auth.lock")), true);
+      assert.equal(signIn, `renewed by ${source}`);
+      assert.equal(readFileSync(join(source, "auth.lock"), "utf8"), source);
     }
   });
 

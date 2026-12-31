@@ -37,10 +37,12 @@ while (scenario.waitForFile && !fs.existsSync(join(folder, scenario.waitForFile)
 // As FileAuthStorage::write in codex-rs/login/src/auth/storage.rs: it follows the
 // link, writes a new file beside the original and renames it over the original.
 if (scenario.renew) {
+  // The last line of the question shows which call wrote something.
+  const call = record.question.trim().split("\n").at(-1);
   // The lock is opened through its link too, and is made at the original.
-  fs.closeSync(fs.openSync(join(home, "auth.lock"), "a"));
+  fs.appendFileSync(join(home, "auth.lock"), call);
   const original = fs.realpathSync(join(home, "auth.json"));
-  fs.writeFileSync(`${original}.${process.pid}`, `${scenario.renew} ${fs.readFileSync(original, "utf8")}`);
+  fs.writeFileSync(`${original}.${process.pid}`, `${scenario.renew} by ${call}`);
   fs.renameSync(`${original}.${process.pid}`, original);
 }
 for (const event of scenario.events ?? []) console.log(JSON.stringify(event));
