@@ -99,7 +99,7 @@ The question and the instruction files together can have up to 8 MB. When `remai
 | `version-not-supported`  | The limits of this version were not tested on this system.         |
 | `signed-out`             | Sign in with the agent's own program first.                        |
 | `limit-reached`          | The usage limit of your account is reached.                        |
-| `model-not-available`    | The requested model did not answer.                                |
+| `model-not-available`    | The requested model did not answer, or another one answered too.   |
 | `timed-out`              | The time was over.                                                 |
 | `cancelled`              | The caller cancelled, for example with Ctrl+C.                     |
 | `schema-not-supported`   | The schema uses something that is not supported. Nothing was sent. |

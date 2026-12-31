@@ -145,7 +145,6 @@ async function prepare(call) {
   // Codex goes back to this folder when a conversation is continued, so it must stay.
   const cwd = join(base, "work");
   await createFolder(cwd);
-  await checkEmpty(cwd);
   const images = call.images.length > 0 ? (await copyImages(call)).copies : [];
   const args = ["exec", ...(call.conversation ? ["resume"] : [])];
   // Codex would take a text directly after an image as one more image.
@@ -161,6 +160,7 @@ async function prepare(call) {
   if (call.effort) args.push("--effort", call.effort);
   if (call.conversation) args.push(call.conversation);
   args.push("-");
+  await checkEmpty(cwd);
   // Codex also looks for personal skills in the home folder of the user.
   return { args, cwd, env: { CODEX_HOME: settings, HOME: settings } };
 }
