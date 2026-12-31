@@ -125,7 +125,7 @@ class Family {
     this.root = root;
   }
 
-  /** Says whether a process was in the group of the agent when a look found it. */
+  /** Says whether a process was in the group of the agent in the last table. */
   wasInGroup(pid) {
     return this.#inGroup.has(pid);
   }
@@ -180,6 +180,7 @@ class Family {
     const root = table.find((row) => row.pid === this.root);
     if (root && (this.#known.get(root.pid) ?? root.start) !== root.start) this.#rootIsOther = true;
     const living = new Set();
+    this.#inGroup.clear();
     for (let found = true; found;) {
       found = false;
       for (const { pid, parent, group, start, hasEnded } of table) {

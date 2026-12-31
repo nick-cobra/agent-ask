@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
+import { runInNewContext } from "node:vm";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { ask, failureCodes } from "../src/index.mjs";
@@ -1280,17 +1281,29 @@ test("over HTTP, nothing changes the state of a request that has ended", async (
     assert.deepEqual([ok, control.signal.aborted], [true, true]);
   }
 
-  // Also when both happen before the function returns, but not in the other order.
-  for (const isFirst of [false, true]) {
+  // Also when both happen before the function returns, with every kind of promise.
+  class Other extends Promise {}
+  const realm = runInNewContext("Promise");
+  const settled = [
+    (abort) => new Promise((resolve) => (resolve({ text: "a" }), abort())),
+    (abort) => new Other((resolve) => (resolve({ text: "a" }), abort())),
+    (abort) => new realm((resolve) => (resolve({ text: "a" }), abort())),
+    (abort) => (abort(), { text: "a" }),
+  ];
+  const failed = (abort) => {
+    abort();
+    throw new Error("no");
+  };
+  const pending = (abort) => new Promise(() => abort());
+  for (const [create, code] of [
+    ...settled.map((create) => [create, undefined]),
+    [failed, "other"],
+    [pending, "cancelled"],
+  ]) {
     const control = new AbortController();
-    const request = () =>
-      new Promise((resolve) => {
-        if (!isFirst) resolve({ text: "a" });
-        control.abort();
-      });
-    const adapter = { name: "a", supports, request };
+    const adapter = { name: "a", supports, request: () => create(() => control.abort()) };
     const { failure } = await ask({ adapter, question: "Q", signal: control.signal });
-    assert.equal(failure?.code, isFirst ? "cancelled" : undefined);
+    assert.equal(failure?.code, code);
   }
 
   const now = performance.now.bind(performance);

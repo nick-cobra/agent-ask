@@ -670,13 +670,18 @@ function watchCaller({ signal, onStart }) {
   return caller;
 }
 
-/** Returns the promise of the adapter itself, so that its end is noticed at once. */
-function startRequest(adapter, call, signal) {
-  try {
-    return Promise.resolve(adapter.request(call, signal));
-  } catch (error) {
-    return Promise.reject(error);
-  }
+/** Calls the function of the adapter, and "end" as soon as its promise has settled. */
+function startRequest(adapter, call, signal, end) {
+  return new Promise((resolve, reject) => {
+    const settle = (next) => (value) => {
+      end();
+      next(value);
+    };
+    const request = adapter.request(call, signal);
+    // Its own "then", because a promise around it settles later.
+    if (typeof request?.then === "function") request.then(settle(resolve), settle(reject));
+    else settle(resolve)(request);
+  });
 }
 
 async function askRemote(adapter, call, { deadline, signal, onStart }) {
@@ -705,7 +710,8 @@ async function askRemote(adapter, call, { deadline, signal, onStart }) {
   // When the promise has settled just before, its end comes first in the queue.
   const cancel = () => queueMicrotask(() => stop("cancelled"));
   try {
-    const answer = startRequest(adapter, call, control.signal)
+    const answer = startRequest(adapter, call, control.signal, end)
+      // Also when the function throws. A second call changes nothing.
       .finally(end)
       .then((outcome) => checkOutcome(outcome))
       .catch((error) => checkOutcome({ error: { text: textOf(error) } }));

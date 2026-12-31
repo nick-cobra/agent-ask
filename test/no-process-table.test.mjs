@@ -215,6 +215,14 @@ test("a known process is reported without the number of its group", async (t) =>
     exists: () => true,
   });
   assert.deepEqual(other.remaining.toSorted(), [root, 999_999].toSorted());
+
+  // It left the group between two looks.
+  const moved = await runWithTable(t, {
+    during: (pid) => row((root = pid), 1, pid) + row(999_999, pid, pid),
+    later: (pid, looks) => (looks < 1 ? row(999_999, 1, 999_999) : null),
+    exists: () => true,
+  });
+  assert.deepEqual(moved.remaining.toSorted(), [root, 999_999].toSorted());
 });
 
 test("a failed look between the request and the force does not leave a process", async (t) => {
