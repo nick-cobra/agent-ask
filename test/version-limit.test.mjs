@@ -79,7 +79,9 @@ test("a start of the agent that takes too long does not send the question", asyn
   t.mock.restoreAll();
   syncBuiltinESMExports();
   assert.equal(failure.code, "timed-out");
-  assert.equal(started, false);
+  // The program itself has started.
+  assert.equal(started, true);
+  assert.equal(failure.agentState, "stopped");
   assert.equal(sent.mock.callCount(), 0);
 });
 

@@ -62,6 +62,7 @@ export function testFolder(t) {
     record,
     /** Also true for an agent that ended before it recorded anything. */
     wasStarted: () => existsSync(`${record}.started`),
+    wasSearched: () => existsSync(`${record}.version`),
     starts() {
       try {
         return readFileSync(record, "utf8")

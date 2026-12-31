@@ -1,4 +1,4 @@
-// Starts one local program and guarantees an end for everything it started.
+// Starts one local program and tries to end everything it started, within a limit of time.
 import { execFile, spawn } from "node:child_process";
 import { constants } from "node:fs";
 import { access, stat } from "node:fs/promises";
@@ -320,7 +320,8 @@ async function isFolder(path) {
 
 /**
  * Runs a program until it ends, the time is over, the signal aborts or the
- * output is too large. Everything it started has ended when this returns.
+ * output is too large. Then it ends everything that the program started. What is still
+ * there after the limit of time is in "remaining", and the caller must report it.
  */
 export async function runProgram({
   command,
@@ -376,10 +377,8 @@ export async function runProgram({
   // Starting the program can also take long. The question is not sent after the end.
   if (signal?.aborted) cancel();
   else if (performance.now() >= deadline) stop("timed-out");
-  else {
-    child.stdin.end(input);
-    onStart?.();
-  }
+  else child.stdin.end(input);
+  onStart?.();
 
   // The agent is done when its own program has ended. Its children do not count.
   const stopReason = await Promise.race([

@@ -58,10 +58,16 @@ test("a schema with every accepted keyword is accepted, and a fitting value too"
 });
 
 test("each accepted keyword can stand alone", () => {
-  for (const node of [{ pattern: "a" }, { type: "array" }, { minimum: 1 }, {}]) {
+  const items = { type: "null" };
+  for (const node of [{ type: "null" }, { enum: [1] }, { const: 1 }, { anyOf: [items] }]) {
     assert.equal(checkSchema(object({ a: node })), null);
   }
-  assert.match(checkValue(object({ a: { pattern: "a" } }), { a: "b" }), /"pattern"/);
+  // Another keyword needs one of them, and a list needs its items: no value of any kind.
+  for (const node of [{ pattern: "a" }, { minimum: 1 }, {}, { anyOf: [{}] }]) {
+    assert.match(checkSchema(object({ a: node })), /"type" is missing/);
+  }
+  assert.match(checkSchema(object({ a: { type: "array" } })), /"items" is missing/);
+  assert.match(checkSchema(object({ a: { type: "array", items: {} } })), /"type" is missing/);
 });
 
 test("a type that is not a text is refused", () => {
@@ -285,6 +291,12 @@ describe("a schema outside the accepted part is refused with its place", () => {
     "no list in required": [object({}, { required: null }), /"required" must be a list/],
     "a wrong required": [object({}, { required: "a" }), /"required" must be a list/],
     "no schema": [null, /not a JSON object/],
+    "a value of any kind": [object({ a: {} }), /a: "type" is missing/],
+    "a list of anything": [object({ a: { type: "array" } }), /a: "items" is missing/],
+    "an open object inside": [
+      object({ a: { type: "array", items: { anyOf: [{ type: "null" }, {}] } } }),
+      /anyOf\/1: "type" is missing/,
+    ],
     "an empty enum": [object({ a: { enum: [] } }), /a: "enum"/],
     "an empty anyOf": [object({ a: { anyOf: [] } }), /a: "anyOf"/],
     "a limit that is no number": [object({ a: { type: "number", minimum: "1" } }), /a: "minimum"/],
@@ -298,11 +310,11 @@ describe("a schema outside the accepted part is refused with its place", () => {
   };
   for (const [name, [schema, message]] of Object.entries(cases)) {
     test(name, async (t) => {
-      const { record, wasStarted } = testFolder(t);
+      const { record, wasStarted, wasSearched } = testFolder(t);
       const { failure } = await ask({ adapter: standInAdapter({ record }), question: "Q", schema });
       assert.equal(failure.code, "schema-not-supported");
       assert.match(failure.message, message);
-      assert.equal(wasStarted(), false);
+      assert.deepEqual([wasSearched(), wasStarted()], [false, false]);
     });
   }
 });

@@ -115,7 +115,7 @@ export function privacyCheck(secrets) {
 
 /** The last line of an agent's error text, or nothing when it contains private text. */
 export function lastErrorLine(text, isPrivate) {
-  const line = (text.split(LINE_END).findLast((item) => item.trim()) ?? "").trim();
+  const line = text.split(LINE_END).findLast((item) => item.trim()) ?? "";
   if (isPrivate(line)) return "";
   // A character can count twice in "length".
   return [...line.slice(0, 2 * MAX_ERROR_LENGTH)].slice(0, MAX_ERROR_LENGTH).join("");

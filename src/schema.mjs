@@ -1,4 +1,5 @@
-// The part of JSON Schema 2020-12 that every supported agent accepts.
+// The part of JSON Schema 2020-12 that the library can check. An agent can accept less: its
+// adapter gets a copy of the schema and can write it in another way.
 // `checkSchema` runs before the question is sent, `checkValue` on the answer.
 
 import { isNumberObject } from "node:util/types";
@@ -25,6 +26,7 @@ const KEYWORDS = new Set([
   "$ref",
   "$defs",
 ]);
+const KINDS = ["type", "enum", "const"];
 const COUNTS = ["minLength", "maxLength", "minItems", "maxItems"];
 const REFERENCE = /^#\/\$defs\/([^/~%]+)$/;
 const MAX_CHECK_MS = 1_000;
@@ -92,7 +94,8 @@ export function checkSchema(schema) {
   const definitions = has(schema, "$defs") ? schema.$defs : {};
   if (!isObject(definitions)) return "$defs must be an object";
 
-  const visit = (node) => {
+  // `isLimited` says that the schema around an option of "anyOf" already limits the value.
+  const visit = (node, isLimited = false) => {
     if (!isObject(node)) return wrong("a schema must be an object");
     for (const key of Object.keys(node)) {
       if (!KEYWORDS.has(key)) return wrong(`the keyword "${key}" is not supported`);
@@ -174,11 +177,17 @@ export function checkSchema(schema) {
       if (!Array.isArray(node.anyOf) || node.anyOf.length === 0) {
         return wrong('"anyOf" must be a list with at least one schema');
       }
+      const limits = isLimited || KINDS.some((key) => has(node, key));
       for (const [index, child] of node.anyOf.entries()) {
-        const problem = within(`anyOf/${index}`, visit(child));
+        const problem = within(`anyOf/${index}`, visit(child, limits));
         if (problem) return problem;
       }
     }
+    // Without these, an object with any properties would be right.
+    if (!isLimited && ![...KINDS, "anyOf"].some((key) => has(node, key))) {
+      return wrong('"type" is missing');
+    }
+    if (types.includes("array") && !has(node, "items")) return wrong('"items" is missing');
     return null;
   };
 

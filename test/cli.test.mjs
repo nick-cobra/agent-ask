@@ -101,19 +101,60 @@ test("--json prints the complete result", (t) => {
   assert.equal(failure.uncheckedText, "half");
 });
 
+test("an error of the agent does not control the terminal", (t) => {
+  const { folder } = testFolder(t);
+  const adapter = join(folder, "adapter.mjs");
+  writeFileSync(
+    adapter,
+    `const supports = { folders: false, images: false, schema: true, conversations: false, effort: false, reportsModel: false };
+export default { name: "a", supports, request: () => ({ error: { text: "\\u001b[2Jred\\u009b1m" } }) };\n`,
+  );
+  const plain = run(["--adapter", adapter, "Q"]);
+  assert.match(plain.stderr, /The agent said: \\u001b\[2Jred\\u009b1m\n$/);
+  assert.equal(
+    JSON.parse(run(["--adapter", adapter, "--json", "Q"]).stdout).failure.agentError,
+    "\u001b[2Jred\u009b1m",
+  );
+});
+
+test("a signal ends the command also while the adapter is loaded", async (t) => {
+  const { folder } = testFolder(t);
+  const file = (name) => join(folder, name);
+  const loading = `import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(file("loading"))}, "");
+setInterval(() => {}, 1_000);
+await new Promise(() => {});\n`;
+  writeFileSync(file("adapter.mjs"), loading);
+  for (const more of [[], ["--json", "--keep", "--folder", folder]]) {
+    rmSync(file("loading"), { force: true });
+    const child = spawn(command, ["--adapter", file("adapter.mjs"), ...more, "Q"]);
+    t.after(() => child.kill("SIGKILL"));
+    let output = "";
+    for (const stream of [child.stdout, child.stderr])
+      stream.on("data", (data) => (output += data));
+    const closed = new Promise((resolve) => child.once("close", resolve));
+    await until(() => existsSync(file("loading")));
+    child.kill("SIGTERM");
+    assert.equal(await closed, 1);
+    if (more.length > 0) assert.equal(JSON.parse(output).failure.code, "cancelled");
+    else assert.equal(output, "agent-ask: cancelled: The call was cancelled.\n");
+  }
+});
+
 test("--json prints also an answer that would be too long with indentation", (t) => {
   const { folder } = testFolder(t);
   const adapter = join(folder, "adapter.mjs");
   writeFileSync(
     adapter,
-    `const list = "[".repeat(100) + Array(2_600_000).fill(1) + "]".repeat(100);
+    `const list = "[".repeat(1_000) + Array(260_000).fill(1) + "]".repeat(1_000);
 const supports = { folders: false, images: false, schema: true, conversations: false, effort: false, reportsModel: false };
 export default { name: "long", supports, request: () => ({ text: '{"a":' + list + "}" }) };\n`,
   );
   const schema = join(folder, "schema.json");
+  const kind = `${'{"type":"array","items":'.repeat(1_000)}{"type":"integer"}${"}".repeat(1_000)}`;
   writeFileSync(
     schema,
-    '{"type":"object","properties":{"a":{}},"required":["a"],"additionalProperties":false}',
+    `{"type":"object","properties":{"a":${kind}},"required":["a"],"additionalProperties":false}`,
   );
   const args = ["--adapter", adapter, "--schema", schema, "--json", "Q"];
   const { status, stdout, stderr } = run(args, { maxBuffer: 64 * 1024 * 1024 });

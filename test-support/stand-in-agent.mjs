@@ -6,6 +6,7 @@ import { appendFileSync, readdirSync, writeFileSync } from "node:fs";
 
 const scenario = JSON.parse(process.argv[2]);
 if (process.argv[3] === "--version") {
+  if (scenario.record) writeFileSync(`${scenario.record}.version`, "");
   console.log(scenario.version ?? "stand-in 1.0.0");
   process.exit(0);
 }
@@ -71,6 +72,9 @@ if (scenario.conversation) process.stdout.write(`conversation ${scenario.convers
 if (scenario.output !== undefined) process.stdout.write(scenario.output);
 if (scenario.cutCharacter) process.stdout.write(Buffer.from([0xe2, 0x82]));
 if (scenario.outputBytes) process.stdout.write("a".repeat(scenario.outputBytes));
+if (scenario.logBytes) {
+  process.stdout.write(`${"n".repeat(999)}\n`.repeat(Math.ceil(scenario.logBytes / 1_000)));
+}
 if (scenario.errorBytes) process.stderr.write(`${"e".repeat(scenario.errorBytes)}\n`);
 if (scenario.errorOutput) process.stderr.write(scenario.errorOutput);
 if (scenario.errorTail) process.stderr.write("x".repeat(scenario.errorTail));

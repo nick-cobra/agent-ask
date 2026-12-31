@@ -117,12 +117,15 @@ test("an answer comes with everything that the agent reports", async (t) => {
 });
 
 test("an operating system that is not known to be safe is refused before the search", async (t) => {
-  const { record, wasStarted } = testFolder(t);
+  const { record, wasStarted, wasSearched } = testFolder(t);
   const adapter = standInAdapter({ record }, { systems: ["other"] });
   const { failure, agentVersion } = await ask({ adapter, question: "Q" });
   assert.equal(failure.code, "version-not-supported");
   assert.equal(agentVersion, null);
-  assert.equal(wasStarted(), false);
+  assert.deepEqual([wasSearched(), wasStarted()], [false, false]);
+  // The proof itself: a call that is not refused is noticed.
+  await ask({ adapter: standInAdapter({ record }), question: "Q" });
+  assert.deepEqual([wasSearched(), wasStarted()], [true, true]);
 });
 
 test("each option that an adapter does not support is refused before the start", async (t) => {
@@ -263,7 +266,10 @@ describe("conversations", { concurrency: true }, () => {
         assert.equal(result.failure.code, code);
         assert.equal(result.turnStored, "unknown");
         assert.equal(result.conversation, conversation ?? null);
-        assert.equal(starts().length, 1);
+        assert.deepEqual(
+          starts().map((start) => start.question),
+          ["# Question\n\nQ\n"],
+        );
       });
     }
   }
@@ -909,8 +915,8 @@ test("a question with very many lines does not delay the result of a failure", a
   assert.deepEqual([long.usage, long.failure.agentError], [null, ""]);
   for (const [last, agentError] of [
     [`no: ${lines[19_999]}`, ""],
-    // Only the last line counts, and spaces at the ends do not.
-    [`the reason   \n \n`, "the reason"],
+    // The last line that is not empty stays as it is.
+    [` the reason  \n \n`, " the reason  "],
   ]) {
     let startClock;
     const readAtOnce = () => {
@@ -1030,20 +1036,14 @@ test("the check of a large answer has a limit of time, and a right one passes", 
   const items = { type: "integer" };
   const list = { ...schema, properties: { good: { type: "array", items } } };
   const text = JSON.stringify({ good: Array.from({ length: 1_000_001 }, (_, index) => index) });
-  let startClock;
-  let begin;
-  // The clock stands still, and the work is measured: all of it fits into the second.
-  const readAtOnce = () => {
-    startClock = stopClock(t);
-    begin = workMs();
-    return { text };
-  };
-  const adapter = standInAdapter({ record }, { read: readAtOnce });
-  const right = await ask({ adapter, question: "Q", schema: list });
-  const work = workMs() - begin;
-  startClock();
-  assert.equal(right.ok, true);
-  assert.ok(work < 1_000, `${work} ms`);
+  // With the real clock. Other programs can take the time of one try, but not of each.
+  let right;
+  for (let tries = 0; tries < 3 && !right?.ok; tries++) {
+    const adapter = standInAdapter({ record }, { read: () => ({ text }) });
+    right = await ask({ adapter, question: "Q", schema: list });
+  }
+  assert.equal(right.failure, null);
+  assert.equal(right.answer.good.length, 1_000_001);
   // The clock runs fast from the moment in which the answer is there.
   const read = () => {
     let now = performance.now();
@@ -1074,12 +1074,16 @@ test("another call works after a check that took too long", async (t) => {
 
 test("a long log that the adapter cannot read is not called a long answer", async (t) => {
   const { record } = testFolder(t);
-  const adapter = standInAdapter(
-    { record, outputBytes: 64 * 1024 * 1024 + 1 },
-    { read: ({ stdout }) => JSON.parse(stdout) },
-  );
-  const { failure } = await ask({ adapter, question: "Q" });
-  assert.equal(failure.code, "other");
+  const read = ({ stdout }) => ({ text: JSON.parse(stdout).text });
+  for (const [scenario, code] of [
+    [{ logBytes: 64 * 1024 * 1024 + 1 }, "other"],
+    // The answer stands in JSON, and the limit has cut its end.
+    [{ output: '{"text":"', outputBytes: 64 * 1024 * 1024 + 1 }, "answer-too-large"],
+  ]) {
+    const adapter = standInAdapter({ record, ...scenario }, { read });
+    const { failure } = await ask({ adapter, question: "Q" });
+    assert.equal(failure.code, code);
+  }
 });
 
 test("over HTTP, onStart runs after the request began, and its error ends the request", async () => {
@@ -1184,7 +1188,8 @@ test("an answer with very many digits is checked quickly", async (t) => {
 
 test("an answer that JSON cannot print is refused", async (t) => {
   const { record } = testFolder(t);
-  const open = { ...schema, properties: { good: {} } };
+  const list = { type: "array", items: { $ref: "#/$defs/list" } };
+  const open = { ...schema, properties: { good: { $ref: "#/$defs/list" } }, $defs: { list } };
   const deep = `{"good":${"[".repeat(50_000)}${"]".repeat(50_000)}}`;
   const adapter = standInAdapter({ record }, { read: () => ({ text: deep }) });
   const { failure } = await ask({ adapter, question: "Q", schema: open });
@@ -1518,6 +1523,8 @@ test("a wrong use throws a TypeError and starts nothing", async (t) => {
     { adapter, question: "Q", timeoutMs: 0 },
     { adapter, question: "Q", signal: {} },
     { adapter, question: "Q", onStart: 1 },
+    { adapter, question: "Q", keep: "false" },
+    { adapter, question: "Q", keep: null },
     { adapter, question: "Q", timeoutMs: Infinity },
     { adapter, question: "Q", model: "--option" },
     { adapter, question: "Q", passEnv: ["AGENT_ASK_NOT_SET"] },

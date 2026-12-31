@@ -91,6 +91,9 @@ function readOptions(options) {
   if (onStart !== undefined && typeof onStart !== "function") {
     throw new WrongUse("onStart must be a function");
   }
+  if (keep !== undefined && typeof keep !== "boolean") {
+    throw new WrongUse("keep must be true or false");
+  }
   if (!(Number.isFinite(timeoutMs) && timeoutMs > 0 && timeoutMs <= MAX_TIMEOUT_MS)) {
     throw new WrongUse("timeoutMs must be a number of milliseconds above 0");
   }
@@ -517,8 +520,10 @@ export async function ask(input) {
 /** Decides whether the text of an agent is an answer. */
 function judge({ code, outcome }, { text, cut, options }) {
   if (code === "output-too-large") {
-    // Without a long answer, only the notes of the agent were too long.
-    return cut && !outcome.unread
+    // Without a long answer, only the notes of the agent were too long. When the adapter
+    // cannot read what the limit has cut, the last line shows which of them it was.
+    const last = outcome.unread ? outcome.text.slice(outcome.text.lastIndexOf("\n") + 1) : text;
+    return cut && Buffer.byteLength(last) >= MAX_ANSWER_BYTES
       ? { code: "answer-too-large" }
       : { code: "other", detail: "It printed more than 64 MB." };
   }

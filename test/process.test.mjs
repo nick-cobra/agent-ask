@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
+import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { ask } from "../src/index.mjs";
 import { runProgram } from "../src/process.mjs";
@@ -82,10 +83,18 @@ describe("the end of the agent and of its escaped child", { concurrency: true },
       let errorOutput = "";
       child.stderr.on("data", (data) => (errorOutput += data));
       const closed = new Promise((resolve) => child.once("close", resolve));
+      // Nothing stays when the test fails.
+      t.after(() => {
+        const { pid, child: escaped } = starts()[0] ?? {};
+        for (const number of [child.pid, pid, escaped]) {
+          if (number && isAlive(number)) process.kill(number, "SIGKILL");
+        }
+      });
       const [start] = await until(() => starts().length > 0 && starts());
       const begin = Date.now();
       child.kill(name);
-      assert.equal(await closed, 1);
+      const late = wait(2 * LIMIT_MS, "too late", { ref: false });
+      assert.equal(await Promise.race([closed, late]), 1);
       assert.ok(Date.now() - begin < LIMIT_MS);
       assert.equal(errorOutput, "agent-ask: cancelled: The call was cancelled.\n");
       assertAllEnded(start);
@@ -97,8 +106,10 @@ describe("the search for the version", { concurrency: true }, () => {
   // Writes its number to a file and never answers.
   const hanging = (folder, record) => {
     const file = join(folder, "pid");
-    const code = `fs.writeFileSync(${JSON.stringify(file)}, String(process.pid)); setInterval(() => {}, 1000)`;
+    const code = `process.stdin.on("data", (data) => fs.appendFileSync(${JSON.stringify(`${file}.input`)}, data));
+      fs.writeFileSync(${JSON.stringify(file)}, String(process.pid)); setInterval(() => {}, 1000)`;
     return {
+      input: () => existsSync(`${file}.input`),
       adapter: standInAdapter({ record }, { versionArguments: ["-e", code] }),
       pid: () => (existsSync(file) ? Number(readFileSync(file, "utf8")) : null),
     };
@@ -106,7 +117,7 @@ describe("the search for the version", { concurrency: true }, () => {
 
   test("ends with the time of the call", async (t) => {
     const { folder, record, wasStarted } = testFolder(t);
-    const { adapter, pid } = hanging(folder, record);
+    const { adapter, pid, input } = hanging(folder, record);
     const begin = Date.now();
     const result = await ask({ adapter, question: "Q", timeoutMs: 2_000 });
     assert.ok(Date.now() - begin < 2_000 + LIMIT_MS);
@@ -115,11 +126,12 @@ describe("the search for the version", { concurrency: true }, () => {
     assert.equal(result.failure.code, "timed-out");
     assert.equal(result.failure.agentState, "never-started");
     assert.equal(wasStarted(), false);
+    assert.equal(input(), false);
   });
 
   test("ends with a cancellation", async (t) => {
     const { folder, record, wasStarted } = testFolder(t);
-    const { adapter, pid } = hanging(folder, record);
+    const { adapter, pid, input } = hanging(folder, record);
     const control = new AbortController();
     const pending = ask({ adapter, question: "Q", signal: control.signal });
     await until(pid);
@@ -131,6 +143,7 @@ describe("the search for the version", { concurrency: true }, () => {
     assert.equal(result.failure.code, "cancelled");
     assert.equal(result.failure.agentState, "never-started");
     assert.equal(wasStarted(), false);
+    assert.equal(input(), false);
   });
 
   test("does not start with an aborted signal", async (t) => {

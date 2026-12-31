@@ -80,6 +80,31 @@ async function readJson(file) {
   }
 }
 
+/** Waits for the promise, but not after the signal has aborted. */
+async function untilAbort(promise, signal, fallback) {
+  let cancel;
+  const aborted = new Promise((resolve) => (cancel = () => resolve(fallback)));
+  signal.addEventListener("abort", cancel, { once: true });
+  if (signal.aborted) cancel();
+  try {
+    return await Promise.race([promise, aborted]);
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
+}
+
+/** Stands in for an adapter that was not loaded before the call was cancelled. */
+const NOT_LOADED = {
+  name: "not loaded",
+  supports: Object.fromEntries(
+    ["folders", "images", "schema", "conversations", "effort", "reportsModel"].map((name) => [
+      name,
+      true,
+    ]),
+  ),
+  request() {},
+};
+
 async function loadAdapter(file) {
   if (!file) throw new WrongUse("--adapter is missing");
   try {
@@ -94,7 +119,7 @@ async function readCall(values, positionals, { stdin, signal }) {
   const seconds = values.timeout === undefined ? undefined : Number(values.timeout);
   if (seconds !== undefined && !(seconds > 0))
     throw new WrongUse("--timeout needs seconds above 0");
-  const adapter = await loadAdapter(values.adapter);
+  const adapter = await untilAbort(loadAdapter(values.adapter), signal, NOT_LOADED);
   const schema = values.schema === undefined ? undefined : await readJson(values.schema);
   if (positionals.length === 0 && stdin.isTTY) throw new WrongUse("the question is missing");
   return {
@@ -112,6 +137,14 @@ async function readCall(values, positionals, { stdin, signal }) {
     passEnv: values["pass-env"],
     signal,
   };
+}
+
+/** The text of an agent must not control the terminal. */
+function withoutControl(text) {
+  return text.replace(
+    /[\0-\x1f\x7f-\x9f]/g,
+    (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
 }
 
 function printRemains({ remainingProcesses, remainingFolder }) {
@@ -154,7 +187,10 @@ export async function main(args) {
       );
       if (result.conversation) console.error(`Conversation: ${result.conversation}`);
     }
-    if (!result.ok && !values.json) console.error(failureText(result.failure));
+    if (!result.ok && !values.json) {
+      const { failure } = result;
+      console.error(failureText({ ...failure, agentError: withoutControl(failure.agentError) }));
+    }
     printRemains(result);
     return result.ok ? 0 : 1;
   } catch (error) {
