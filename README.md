@@ -125,29 +125,31 @@ A regular expression in `pattern` is a single step that nothing can interrupt. I
 
 ## Conversations
 
-Without `--keep`, nothing is stored. With it, you can go on later:
+Without `--keep` and `--conversation`, the conversation is not stored. With `--keep`, you can go on later:
 
 ```sh
 agent-ask --agent claude --keep --folder src "Explain the parser."
 agent-ask --agent claude --conversation ID --folder src "And the lexer?"
 ```
 
-Each call has its own limits. Give the folders again when the agent still needs them. Do not continue the same conversation in two calls at the same time: nothing prevents it, and the agent can then lose a part of it.
+A continued conversation stays stored with the new question and answer, also without `--keep`. Each call has its own limits. Give the folders again when the agent still needs them. Do not continue the same conversation in two calls at the same time: nothing prevents it, and the agent can then lose a part of it.
 
-|              | Codex                                                                  | Claude                                                                                       |
-| ------------ | ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| Where it is  | `~/.agent-ask/codex/FOLDER/settings`, one folder for each `CODEX_HOME` | in Claude's own folder: `~/.claude/projects/`, in the folder that ends in `agent-ask-claude` |
-| To delete it | `CODEX_HOME=~/.agent-ask/codex/FOLDER/settings codex delete ID`        | delete the file `ID.jsonl` there                                                             |
+|              | Codex                                                                  | Claude                                                                                        |
+| ------------ | ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| Where it is  | `~/.agent-ask/codex/FOLDER/settings`, one folder for each `CODEX_HOME` | in `projects` in the settings folder of Claude, in the folder that ends in `agent-ask-claude` |
+| To delete it | `CODEX_HOME=~/.agent-ask/codex/FOLDER/settings codex delete ID`        | delete the file `ID.jsonl` there                                                              |
+
+The settings folder of Claude is `~/.claude`, or the one in `CLAUDE_CONFIG_DIR` when this variable was set for the call.
 
 ## What the agent's own program does
 
 The limits are for the model and its tools. The program of the agent itself runs with your rights, and you must trust it. It connects to the service of its maker and sends your question and what the model reads.
 
-|                        | Codex                                                                                                                                                        | Claude                                                                                              |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
-| How the model is held  | macOS refuses its commands all writing, the network, and all reading except the given folders and files of the system.                                       | It has only tools that read, and Claude refuses every path outside the given folders.               |
-| What it reads of yours | Your sign-in, through a link to `auth.json`. A sign-in in the keychain does not work.                                                                        | Your sign-in and its own state.                                                                     |
-| What it writes         | The renewed sign-in, in the original file, and small helper files in `~/.codex/tmp`. Its state goes to a temporary folder, or with `--keep` to the kept one. | Its state in `~/.claude.json` and `~/.claude`, such as backups of that file and kept conversations. |
+|                        | Codex                                                                                                                                                        | Claude                                                                                                                                                     |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| How the model is held  | macOS refuses its commands all writing, the network, and all reading except the given folders and files of the system.                                       | It has only tools that read, and Claude refuses every path outside the given folders.                                                                      |
+| What it reads of yours | Your sign-in, through a link to `auth.json`. A sign-in in the keychain does not work.                                                                        | Your sign-in and its own state.                                                                                                                            |
+| What it writes         | The renewed sign-in, in the original file, and small helper files in `~/.codex/tmp`. Its state goes to a temporary folder, or with `--keep` to the kept one. | Its state in `~/.claude.json` and `~/.claude`, such as backups of that file and kept conversations. With `CLAUDE_CONFIG_DIR`, all of it is in that folder. |
 
 The agent's program gets only `PATH`, `HOME` and a few other harmless variables, and what you name with `--pass-env`. An API key in your environment is not passed on by itself.
 

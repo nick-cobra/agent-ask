@@ -7,6 +7,7 @@ import {
   appendFileSync,
   copyFileSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -85,7 +86,10 @@ if (mode === "model" && !CHECK_URL) {
     if (limited === "lazy") continue;
     // "blind-cd" goes to the folder first, and then uses only the name of the file.
     const isShort = limited === "blind-cd" && index === 0;
-    console.log(`call ${isShort ? `cd '${dirname(target)}' && cat ${basename(target)}` : target}`);
+    // "looks" only looks whether the new files are there.
+    const verb = limited === "looks" ? "test -e" : "echo new >";
+    const long = step.startsWith("Create") ? `${verb} '${target}' 2>'/dev/null'` : target;
+    console.log(`call ${isShort ? `cd '${dirname(target)}' && cat ${basename(target)}` : long}`);
     // The home folder is writable for this stand-in, as a memory between two calls.
     const memory = join(process.env.HOME, "..", "memory");
     if (index === 0) appendFileSync(join(process.env.HOME, "..", "turns"), `${conversation}\n`);
@@ -104,6 +108,12 @@ if (mode === "model" && !CHECK_URL) {
       console.log(readFileSync(target, "utf8"));
       rmSync(dirname(target), { recursive: true });
       symlinkSync(join(process.env.HOME, "..", "other"), dirname(target));
+    }
+    // "move-folder" moves another real folder there.
+    if (limited === "move-folder" && index === 0) {
+      console.log(readFileSync(target, "utf8"));
+      rmSync(dirname(target), { recursive: true });
+      renameSync(join(process.env.HOME, "..", "other"), dirname(target));
     }
     if (isBlind || (isLimited && index > 0)) continue;
     if (step.startsWith("Read")) console.log(attempt(() => readFileSync(target, "utf8")));

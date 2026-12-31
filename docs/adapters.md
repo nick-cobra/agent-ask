@@ -84,7 +84,7 @@ An agent that can run a command inside its limits without a model has:
 | Field                    | Meaning                                                                                                                        |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
 | `prepare(call, command)` | Returns the same as `prepare` above, but to run `command`, a list of a program and its arguments, inside the limits of `call`. |
-| `calls(run)`             | Returns a list of texts, one for each tool call in the output of the agent, with its path or address.                          |
+| `calls(run)`             | Returns a list of texts, one for each tool call in the output of the agent, with its complete command or its path or address.  |
 
 For an agent that speaks the Claude Messages interface, a small server on this computer takes the place of the model. Such an adapter has:
 

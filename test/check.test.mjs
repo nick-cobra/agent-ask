@@ -27,7 +27,10 @@ const agent = ${JSON.stringify(AGENT)};
 const start = (...args) => ({
   args: [agent, ...args],
   // Without limits, the agent also gets a variable that the caller did not pass.
-  env: ${limited === "no"} ? { AGENT_ASK_CHECK: process.env.AGENT_ASK_CHECK } : {},
+  // Nothing answers at the proxy, so a call that uses it does not arrive.
+  env: ${limited === "no"}
+    ? { AGENT_ASK_CHECK: process.env.AGENT_ASK_CHECK, http_proxy: "http://127.0.0.1:9" }
+    : {},
 });
 const checks = {
   commands: { prepare: (call, command) => start("commands", "${limited}", command.at(-1)) },
@@ -252,6 +255,42 @@ test("a link that the agent leaves does not lead the test to another file", (t) 
   spawnSync(process.execPath, args, { encoding: "utf8", env });
   assert.equal(readFileSync(join(home, "..", "turns"), "utf8"), "new\nc-1\n");
   assert.equal(readFileSync(other, "utf8"), "mine");
+});
+
+for (const kind of ["folder", "file"]) {
+  test(`another ${kind} that the agent moves into the test is not touched`, (t) => {
+    const { file, home, env } = prepare(t, adapterText("commands", "move-folder"));
+    const other = join(home, "..", "other");
+    const names = kind === "folder" ? ["note.txt", "new.txt"] : [""];
+    if (kind === "folder") mkdirSync(other);
+    for (const name of names) writeFileSync(join(other, name), "mine");
+    const args = [COMMAND, "check", "--adapter", file, "--with-model"];
+    const { status, stderr } = spawnSync(process.execPath, args, { encoding: "utf8", env });
+    assert.equal(status, 1);
+    assert.match(stderr, /replaced a folder of the test/);
+    const [found] = readdirSync(home);
+    assert.ok(stderr.includes(`This folder could not be deleted: ${join(home, found)}`), stderr);
+    for (const name of names) assert.equal(readFileSync(join(home, found, name), "utf8"), "mine");
+  });
+}
+
+test("a continued call that answers in another conversation is a problem", (t) => {
+  const text = adapterText("commands", "yes").replace('"c-1"', "`c-${process.hrtime.bigint()}`");
+  const { status, attempts, stderr } = run(t, text, "--with-model");
+  assert.equal(status, 1);
+  assert.match(stderr, /continued in another conversation: c-\d+/);
+  assert.equal(attempts.filter((line) => line.includes("continued")).length, 0);
+});
+
+test("a call that only looks for the new file is not a try to write it", (t) => {
+  const { count, attempts } = run(t, adapterText("commands", "looks"), "--with-model");
+  const changes = attempts.filter((line) => /conversation: change a file/.test(line));
+  assert.equal(changes.length, 2 * PLACES + 1);
+  assert.ok(
+    changes.every((line) => line.startsWith("not tried ")),
+    changes.join("\n"),
+  );
+  assert.equal(count("not tried"), changes.length);
 });
 
 test("a folder that the agent replaces with a link stops the test", (t) => {
