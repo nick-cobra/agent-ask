@@ -199,7 +199,17 @@ test("--help explains every option", () => {
   assert.equal(stderr, "");
   assert.match(stdout, /^agent-ask: ask an AI coding agent for an opinion/);
   const options = [
-    ...["adapter", "folder", "image", "instructions", "model", "effort", "schema", "timeout"],
+    ...[
+      "agent",
+      "adapter",
+      "folder",
+      "image",
+      "instructions",
+      "model",
+      "effort",
+      "schema",
+      "timeout",
+    ],
     ...["keep", "conversation", "pass-env", "json", "version", "help"],
   ];
   for (const option of options) assert.match(stdout, new RegExp(`--${option}\\b`));
@@ -210,7 +220,9 @@ describe("a wrong use ends with 2", () => {
     "nothing at all": () => [],
     "--version with more": () => ["--version", "extra"],
     "--help twice": () => ["--help", "--help"],
-    "no adapter": () => ["Q"],
+    "no agent": () => ["Q"],
+    "an agent and an adapter": (adapter) => ["--agent", "codex", "--adapter", adapter, "Q"],
+    "an unknown agent": () => ["--agent", "toString", "Q"],
     "an adapter that is not there": () => ["--adapter", "missing.mjs", "Q"],
     "no question": (adapter) => ["--adapter", adapter],
     "two questions": (adapter) => ["--adapter", adapter, "a", "b"],
