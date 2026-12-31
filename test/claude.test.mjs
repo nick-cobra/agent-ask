@@ -302,7 +302,6 @@ test("every model that answered is named once, also without a requested one", as
   const answer = says("", first);
   answer.message.content = [{ type: "tool_use", name: "StructuredOutput", input: { a: 1 } }];
   const result = { ...answered.at(-1), result: "", structured_output: { a: 1 } };
-  setUp(t, { events: [answer, says("Done.", last), says("Bye.", first), result] });
   const schema = {
     type: "object",
     properties: { a: { type: "integer" } },
@@ -310,11 +309,20 @@ test("every model that answered is named once, also without a requested one", as
     additionalProperties: false,
   };
   const call = { adapter: claude, question: "Q", schema };
-  const free = await ask(call);
-  assert.deepEqual([free.answer, free.answeredModel], [{ a: 1 }, `${first}, ${last}`]);
-  for (const model of [last, "opus", first, "haiku"]) {
-    const { failure, answeredModel } = await ask({ ...call, model });
-    assert.deepEqual([failure?.code, answeredModel], ["model-not-available", `${first}, ${last}`]);
+  const { play } = setUp(t);
+  const cases = {
+    "another model answered, and the requested one spoke last": [answer, says("Done.", last)],
+    "the first one spoke again": [answer, says("Done.", last), says("Bye.", first)],
+  };
+  for (const [name, events] of Object.entries(cases)) {
+    play({ events: [...events, result] });
+    const free = await ask(call);
+    assert.deepEqual([free.answer, free.answeredModel], [{ a: 1 }, `${first}, ${last}`], name);
+    for (const model of [last, "opus", first, "haiku"]) {
+      const { failure, answeredModel } = await ask({ ...call, model });
+      const got = [failure?.code, answeredModel];
+      assert.deepEqual(got, ["model-not-available", `${first}, ${last}`], `${name}: ${model}`);
+    }
   }
 });
 

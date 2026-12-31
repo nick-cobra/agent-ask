@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   lstatSync,
@@ -177,17 +178,40 @@ test("a kept working folder with a file in it is refused", async (t) => {
   const call = { adapter: codex, question: "Q", keep: true };
   const { conversation } = await ask(call);
   const work = join(dirname(starts()[0].home), "work");
-  const file = join(work, ".left-behind");
-  writeFileSync(file, "private");
-  for (const more of [{}, { conversation }]) {
-    const { failure } = await ask({ ...call, ...more });
-    assert.deepEqual([failure?.code, failure?.agentState], ["other", "never-started"]);
-    assert.match(failure.agentError, /must be empty, but it has \.left-behind: .*work$/);
+  for (const [name, shown] of [
+    [".left-behind", ".left-behind"],
+    ["two\nlines", "two\\nlines"],
+  ]) {
+    const file = join(work, name);
+    chmodSync(work, 0o700);
+    writeFileSync(file, "private");
+    for (const more of [{}, { conversation }]) {
+      const { failure } = await ask({ ...call, ...more });
+      assert.deepEqual([failure?.code, failure?.agentState], ["other", "never-started"]);
+      assert.ok(failure.agentError.endsWith(`but it has ${shown}: ${work}`), failure.agentError);
+    }
+    assert.equal(readFileSync(file, "utf8"), "private");
+    chmodSync(work, 0o700);
+    rmSync(file);
   }
   assert.equal(starts().length, 1);
-  assert.equal(readFileSync(file, "utf8"), "private");
-  rmSync(file);
   assert.equal((await ask({ ...call, conversation })).ok, true);
+});
+
+test("no file can be put into the working folder once it was checked", async (t) => {
+  const { folder, starts, play } = setUp(t);
+  for (const keep of [true, false]) {
+    const [start, before] = [`start ${keep}`, starts().length];
+    play({ waitForFile: start });
+    const pending = ask({ adapter: codex, question: "Q", keep });
+    await until(() => starts().length > before);
+    const { cwd } = starts().at(-1);
+    assert.throws(() => writeFileSync(join(cwd, "late"), ""), { code: "EACCES" });
+    writeFileSync(join(folder, start), "");
+    const { ok, remainingFolder } = await pending;
+    assert.deepEqual([ok, remainingFolder], [true, null]);
+    assert.equal(existsSync(cwd), keep);
+  }
 });
 
 test("a conversation without a known form is not passed on", async (t) => {

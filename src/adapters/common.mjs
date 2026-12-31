@@ -62,5 +62,7 @@ export async function createKeptFolder(home, path) {
 export async function checkEmpty(folder) {
   // The name helps with a hidden file, such as .DS_Store from the Finder of macOS.
   const [name] = await readdir(folder);
-  if (name) throw new Error(`This folder must be empty, but it has ${name}: ${folder}`);
+  // The caller gets only the last line, so a line break in a name must not start one.
+  const shown = [name ?? "", folder].map((text) => JSON.stringify(text).slice(1, -1));
+  if (name) throw new Error(`This folder must be empty, but it has ${shown[0]}: ${shown[1]}`);
 }
