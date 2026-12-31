@@ -175,7 +175,8 @@ test("a kept conversation is continued with the same limits", async (t) => {
 
 test("a kept working folder with a file in it is refused", async (t) => {
   const { starts } = setUp(t);
-  const call = { adapter: codex, question: "Q", keep: true };
+  // The error text is hidden when it has the question in it, and "Q" can be in a folder name.
+  const call = { adapter: codex, question: "Is it empty?", keep: true };
   const { conversation } = await ask(call);
   const work = join(dirname(starts()[0].home), "work");
   for (const [name, shown] of [
