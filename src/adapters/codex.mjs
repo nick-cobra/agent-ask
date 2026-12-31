@@ -1,8 +1,14 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readlink, realpath, stat, symlink, writeFile } from "node:fs/promises";
+import { readlink, realpath, stat, symlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
-import { copyImages, cutLine, wrongConversation } from "./common.mjs";
+import { join } from "node:path";
+import {
+  copyImages,
+  createFolder,
+  createKeptFolder,
+  cutLine,
+  wrongConversation,
+} from "./common.mjs";
 import { isTestedVersion } from "./version.mjs";
 
 // The version for which the safety test passed. Later ones of the same minor
@@ -89,16 +95,6 @@ function keptFolder(home, source) {
   return join(home, ".agent-ask", "codex", id);
 }
 
-/** Something else in this place could open the folder for others, or bring settings into the call. */
-async function createFolder(path) {
-  await mkdir(path, { recursive: true, mode: 0o700 });
-  const found = await lstat(path);
-  const isOwn = found.uid === process.getuid() && (found.mode & 0o077) === 0;
-  if (!found.isDirectory() || !isOwn) {
-    throw new Error(`This is not a folder for the user only: ${path}`);
-  }
-}
-
 /** Creates the settings folder with links to the sign-in. */
 async function createSettings(folder, source) {
   await createFolder(folder);
@@ -134,11 +130,8 @@ async function prepare(call) {
   // Codex loads personal instructions from its settings folder, so it gets an own one.
   const base = call.keep ? keptFolder(home, source) : call.privateFolder;
   const settings = join(base, "settings");
-  // Someone who can change a folder above it could replace the kept one.
-  if (call.keep) {
-    for (const path of [dirname(dirname(base)), dirname(base)]) await createFolder(path);
-  }
-  await createFolder(base);
+  if (call.keep) await createKeptFolder(home, base);
+  else await createFolder(base);
   await createSettings(settings, source);
 
   // Codex goes back to this folder when a conversation is continued, so it must stay.

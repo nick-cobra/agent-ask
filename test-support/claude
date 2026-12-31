@@ -1,0 +1,36 @@
+#!/usr/bin/env node
+// Plays the program of Claude. What it does comes from scenario.json beside it,
+// and what it got goes to record.jsonl.
+const fs = require("node:fs");
+const { join } = require("node:path");
+
+const folder = __dirname;
+const scenario = JSON.parse(fs.readFileSync(join(folder, "scenario.json"), "utf8"));
+const args = process.argv.slice(2);
+if (args[0] === "--version") {
+  console.log(`${scenario.version ?? "2.1.337"} (Claude Code)`);
+  process.exit(0);
+}
+// The folder with the copies of the images, if there is one, is the last one given.
+const last = args[args.lastIndexOf("--add-dir") + 1];
+const record = {
+  args,
+  cwd: process.cwd(),
+  cwdFiles: fs.readdirSync("."),
+  images: last?.endsWith("/images")
+    ? fs.readdirSync(last).map((name) => [name, fs.readFileSync(join(last, name), "utf8")])
+    : [],
+  settings: process.env.CLAUDE_CONFIG_DIR ?? null,
+  key: process.env.ANTHROPIC_API_KEY ?? null,
+  question: fs.readFileSync(0, "utf8"),
+};
+fs.appendFileSync(join(folder, "record.jsonl"), `${JSON.stringify(record)}\n`);
+const chosen = args[args.indexOf("--session-id") + 1];
+for (const event of scenario.events ?? []) {
+  // Like the real one, it reports the ID that it was given.
+  if (event.type === "result" && args.includes("--session-id")) event.session_id = chosen;
+}
+for (const event of scenario.events ?? []) console.log(JSON.stringify(event));
+if (scenario.errorOutput) console.error(scenario.errorOutput);
+if (scenario.hang) setInterval(() => {}, 1000);
+process.exitCode = scenario.exitCode ?? 0;

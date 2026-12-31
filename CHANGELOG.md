@@ -7,4 +7,5 @@ All notable changes to this library are recorded here. Releases are tagged
 
 - Add the package with the command `agent-ask` and the function `ask`. Both ask one question through an adapter, with a time limit, a clean environment, a checked answer and an end for every process that the agent started.
 - Add the contract for adapters, with an example for a local program and one for an agent over HTTP.
+- Add `--agent claude`. Claude can only read, and only what the call gives it. It gets no personal instructions, settings, hooks, skills or MCP servers. It works on macOS with Claude Code 2.1.
 - Add `--agent codex`. The commands of Codex can read only what the call gives it and files of the system. They cannot change anything and have no network. Codex gets no personal instructions. The program itself talks to its model, renews the sign-in of the user, and stores a conversation that is kept. It works on macOS with Codex 0.180.

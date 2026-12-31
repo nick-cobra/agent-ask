@@ -10,6 +10,9 @@ Describe how to install or depend on a tagged release.
 
 Show the smallest useful example.
 
+Do not continue the same conversation in two calls at the same time. The library does not
+lock a conversation, so the agent decides the order, and it can lose a part.
+
 ## Development
 
 Run the test suite with:
