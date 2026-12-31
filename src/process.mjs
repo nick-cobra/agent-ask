@@ -8,14 +8,16 @@ import { StringDecoder } from "node:string_decoder";
 const LOOK_EVERY_MS = 400;
 const LOOK_TIMEOUT_MS = 1_000;
 const FORCE_AFTER_MS = 5_000;
-// With two short looks more, the end of the output, the reading
-// of it, the deletion of the folder and the check of the answer, a call still returns within
-// 10 seconds.
-const END_AFTER_MS = 5_800;
+// At the latest, the family is given up 6.2 seconds after the start of its end. The rest of
+// the 10 seconds is for what comes before and after this: the end of the output (0.4), the
+// reading of it (0.5), the deletion of the folder (1), the check of the answer (1), and the
+// search for private text (0.1 for each of six texts).
+const END_AFTER_MS = 5_500;
 const SHORT_LOOK_MS = 250;
 const POLL_MS = 50;
 const DRAIN_QUIET_MS = 50;
-const DRAIN_LIMIT_MS = 500;
+const DRAIN_LIMIT_MS = 300;
+const CLOSE_LIMIT_MS = 100;
 const ERROR_OUTPUT_BYTES = 1024 * 1024;
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -221,9 +223,6 @@ async function endFamily(family) {
     const left = [...targets, ...unsure];
     if (left.length === 0) return [];
     const time = performance.now() - begin;
-    if (lateRounds >= 3 && time >= END_AFTER_MS) {
-      return left.map((pid) => ({ pid, group: family.wasInGroup(pid) ? -family.root : null }));
-    }
     const isLate = time >= FORCE_AFTER_MS;
     if (isLate) lateRounds++;
     for (const pid of targets) {
@@ -233,6 +232,11 @@ async function endFamily(family) {
       } else if (isLate) {
         send(pid, "SIGKILL");
       }
+    }
+    if (lateRounds >= 3 && time >= END_AFTER_MS) {
+      // The caller looks once more what is still there.
+      await wait(POLL_MS);
+      return left.map((pid) => ({ pid, group: family.wasInGroup(pid) ? -family.root : null }));
     }
   }
 }
@@ -397,7 +401,7 @@ export async function runProgram({
   await Promise.race([completed, complete()]);
   // After the end of the family nothing can write any more. The short limit is
   // for a process that could not be ended and still holds the output open.
-  await Promise.race([closed, wait(250)]);
+  await Promise.race([closed, wait(CLOSE_LIMIT_MS)]);
   for (const stream of child.stdio) stream.destroy();
   child.unref();
   return {

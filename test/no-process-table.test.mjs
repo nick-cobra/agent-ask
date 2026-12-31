@@ -192,7 +192,7 @@ test("a process that the table shows only after five seconds is asked first", as
       if (looks < 2) return null;
       return looks < 4 ? row(999_999, 1, 999_999) : "";
     },
-    exists: (pid) => pid === 999_999,
+    exists: (pid, sent) => pid === 999_999 && !sent.some(([, name]) => name === "SIGKILL"),
   });
   const expected = ["SIGTERM", "SIGKILL"].map((name) => [999_999, name]);
   assert.deepEqual([signals, remaining], [expected, []]);
@@ -273,7 +273,7 @@ test("a process that is found at the last moment is still asked to end", async (
         if (isNewEachTime) return row((last = 999_000 + looks), 1, pid);
         return looks < 4 ? row(999_999, 1, 999_999) : "";
       },
-      exists: (pid) => pid > 0,
+      exists: (pid, sent) => pid > 0 && (isNewEachTime || sent.length === 0),
     });
     clock.mock.restore();
     if (isNewEachTime) {

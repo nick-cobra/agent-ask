@@ -52,7 +52,7 @@ export function failure(
 
 const LONG_ENOUGH = 8;
 // Some texts end a line with a carriage return alone.
-const LINE_END = /[\r\n]+/;
+const LINE_END = /[\n\v\f\r\u0085\u2028\u2029]+/;
 const MAX_ERROR_LENGTH = 500;
 const MAX_CHECKED_LENGTH = 64_000;
 const MAX_CHECK_MS = 100;
@@ -76,7 +76,7 @@ const insideJson = (text) => JSON.stringify(text).slice(1, -1);
 /** Reads the escapes of JSON once. */
 function readEscapes(text) {
   const controls = { b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
-  return text.replace(/\\(?:u([0-9a-f]{4})|(.))/gi, (_, code, character) =>
+  return text.replace(/\\(?:u([0-9a-fA-F]{4})|(["\\/bfnrt]))/g, (_, code, character) =>
     code ? String.fromCharCode(Number.parseInt(code, 16)) : (controls[character] ?? character),
   );
 }
@@ -115,8 +115,7 @@ export function privacyCheck(secrets) {
 
 /** The last line of an agent's error text, or nothing when it contains private text. */
 export function lastErrorLine(text, isPrivate) {
-  const all = text.trimEnd();
-  const line = all.split(LINE_END).at(-1).trim();
+  const line = (text.split(LINE_END).findLast((item) => item.trim()) ?? "").trim();
   if (isPrivate(line)) return "";
   // A character can count twice in "length".
   return [...line.slice(0, 2 * MAX_ERROR_LENGTH)].slice(0, MAX_ERROR_LENGTH).join("");

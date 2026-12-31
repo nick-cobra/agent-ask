@@ -932,6 +932,10 @@ test("private text that only the printed JSON has is found", async () => {
   };
   assert.equal(await errorFor("blocked\\taccess", "no: blocked\taccess"), "");
   assert.equal(await errorFor("blocked\\naccess", "no: blocked\taccess"), "no: blocked\taccess");
+  // Only what is an escape in JSON is read as one.
+  assert.equal(await errorFor("C:Users", "no: C:\\Users"), "no: C:\\Users");
+  assert.equal(await errorFor("the A", "no: the \\U0041"), "no: the \\U0041");
+  assert.equal(await errorFor("the Z", "no: the \\u005A"), "");
   // The quotes around the field are signs of the JSON, not a part of its text.
   assert.equal(await errorFor('"', "no quote"), "no quote");
   assert.equal(await errorFor('blocked"', "blocked"), "blocked");
@@ -949,7 +953,7 @@ test("a line of a text can end in each usual way", async (t) => {
   const { folder, record } = testFolder(t);
   const file = join(folder, "rules");
   const error = (text) => standInAdapter({ record }, { read: () => ({ error: { text } }) });
-  for (const end of ["\n", "\r\n", "\r"]) {
+  for (const end of ["\n", "\r\n", "\r", "\v", "\f", "\u0085", "\u2028", "\u2029"]) {
     writeFileSync(file, `Be kind.${end}The code word is heron.${end}Be short.`);
     const options = { question: "Q", instructions: [file] };
     const repeated = await ask({ adapter: error("no: The code word is heron."), ...options });
