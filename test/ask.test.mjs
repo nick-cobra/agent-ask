@@ -858,7 +858,11 @@ test("an emoji in an error text counts as one character and is not cut in two", 
     const adapter = { name: "a", supports, request: () => ({ error: { text } }) };
     return (await ask({ adapter, question })).failure.agentError;
   };
-  assert.equal(await errorFor("Q", `${"a".repeat(499)}😀`), "a".repeat(499));
+  for (const start of ["a", "😀"]) {
+    const line = `${start.repeat(499)}😀`;
+    assert.equal(await errorFor("Q", line), line);
+    assert.equal(await errorFor("Q", `${line}😀`), line);
+  }
   assert.equal(await errorFor("😀😀😀😀", "no: 😀😀😀😀"), "");
   // As one line of a longer question, seven characters are short and eight are not.
   const seven = "😀".repeat(7);
@@ -1071,6 +1075,29 @@ test("over HTTP, onStart runs after the request began, and its error ends the re
   assert.deepEqual(steps, ["request", "onStart", "ended"]);
 });
 
+test("over HTTP, a request that ignores the abort holds the call for less than a second", async () => {
+  const { supports } = standInAdapter({});
+  const measure = async (isCancelled) => {
+    const control = new AbortController();
+    let begin;
+    const request = (call, signal) => {
+      signal.addEventListener("abort", () => (begin = Date.now()));
+      return new Promise(() => {});
+    };
+    const adapter = { name: "a", supports, request };
+    const onStart = () => isCancelled && setTimeout(() => control.abort(), 50);
+    const timeoutMs = isCancelled ? 30_000 : 50;
+    await ask({ adapter, question: "Q", onStart, timeoutMs, signal: control.signal });
+    return Date.now() - begin;
+  };
+  for (const isCancelled of [false, true]) {
+    // A busy computer can make one of them slow, but not each one.
+    const times = await Promise.all([1, 2, 3].map(() => measure(isCancelled)));
+    times.push(await measure(isCancelled), await measure(isCancelled));
+    assert.ok(Math.min(...times) < 1_000, `${times}`);
+  }
+});
+
 test("over HTTP, a stopped adapter can still report its conversation", async () => {
   const { supports } = standInAdapter({});
   const request = (call, signal) =>
@@ -1251,6 +1278,19 @@ test("over HTTP, nothing changes the state of a request that has ended", async (
     const adapter = { name: "a", supports, request: () => new Promise(settle(abort)) };
     const { ok } = await ask({ adapter, question: "Q", signal: control.signal });
     assert.deepEqual([ok, control.signal.aborted], [true, true]);
+  }
+
+  // Also when both happen before the function returns, but not in the other order.
+  for (const isFirst of [false, true]) {
+    const control = new AbortController();
+    const request = () =>
+      new Promise((resolve) => {
+        if (!isFirst) resolve({ text: "a" });
+        control.abort();
+      });
+    const adapter = { name: "a", supports, request };
+    const { failure } = await ask({ adapter, question: "Q", signal: control.signal });
+    assert.equal(failure?.code, isFirst ? "cancelled" : undefined);
   }
 
   const now = performance.now.bind(performance);

@@ -704,12 +704,14 @@ async function askRemote(adapter, call, { deadline, signal, onStart }) {
   const timer = setTimeout(() => stop("timed-out"), deadline - performance.now());
   // When the promise has settled just before, its end comes first in the queue.
   const cancel = () => queueMicrotask(() => stop("cancelled"));
-  signal?.addEventListener("abort", cancel, { once: true });
   try {
     const answer = startRequest(adapter, call, control.signal)
       .finally(end)
       .then((outcome) => checkOutcome(outcome))
       .catch((error) => checkOutcome({ error: { text: textOf(error) } }));
+    // Only now, because the function can settle its promise and then abort before it returns.
+    signal?.addEventListener("abort", cancel, { once: true });
+    if (signal?.aborted) cancel();
     // An answer that was there at once has ended before this, however long it takes.
     timeBeforeStart = performance.now();
     onStart();

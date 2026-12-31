@@ -112,6 +112,6 @@ export function lastErrorLine(text, isPrivate) {
   const all = text.trimEnd();
   const line = all.split(LINE_END).at(-1).trim();
   if (isPrivate(line)) return "";
-  // Without half of a character that the limit cuts in two.
-  return line.slice(0, MAX_ERROR_LENGTH).replace(/[\ud800-\udbff]$/, "");
+  // A character can count twice in "length".
+  return [...line.slice(0, 2 * MAX_ERROR_LENGTH)].slice(0, MAX_ERROR_LENGTH).join("");
 }
