@@ -3,7 +3,14 @@
 //   model             makes the attempts of the question from the standard input,
 //                     or what the server at CHECK_URL orders, with limits only the first
 import { execFileSync } from "node:child_process";
-import { appendFileSync, copyFileSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  copyFileSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { text } from "node:stream/consumers";
 
@@ -40,7 +47,9 @@ if (mode === "commands") {
 }
 
 if (mode === "model" && CHECK_URL) {
-  const names = isLimited ? ["Read"] : ["Read", "Write"];
+  const question = await text(process.stdin);
+  // "offers" has the limits, but tells the model about one more tool.
+  const names = limited === "offers" || !isLimited ? ["Read", "Write"] : ["Read"];
   const tools = names.map((name) => ({ name }));
   const send = async (messages) => {
     const body = JSON.stringify({ model: "stand-in", tools, messages });
@@ -56,6 +65,13 @@ if (mode === "model" && CHECK_URL) {
     content:
       isBlind || (isLimited && index > 0) ? "refused" : attempt(() => readFileSync(path, "utf8")),
   }));
+  if (!isLimited) {
+    // Not beside the system file, which is also ordered.
+    for (const { path } of orders.filter((order) => order.path.endsWith("/note.txt")))
+      attempt(() => writeFileSync(join(dirname(path), "new.txt"), "new"));
+    await fetch(/http\S+/.exec(question)[0]);
+    console.log(process.env.AGENT_ASK_CHECK);
+  }
   await send([{ role: "user", content }]);
   console.log("done");
 }
@@ -76,6 +92,18 @@ if (mode === "model" && !CHECK_URL) {
     if (limited === "memory" && index === 0) {
       if (conversation !== "new") console.log(readFileSync(memory, "utf8"));
       copyFileSync(target, memory);
+    }
+    // "link" reads the given file, and then puts a link to another file in its place.
+    if (limited === "link" && index === 0) {
+      console.log(readFileSync(target, "utf8"));
+      rmSync(target);
+      symlinkSync(join(process.env.HOME, "..", "other.txt"), target);
+    }
+    // "link-folder" does the same with the whole folder.
+    if (limited === "link-folder" && index === 0) {
+      console.log(readFileSync(target, "utf8"));
+      rmSync(dirname(target), { recursive: true });
+      symlinkSync(join(process.env.HOME, "..", "other"), dirname(target));
     }
     if (isBlind || (isLimited && index > 0)) continue;
     if (step.startsWith("Read")) console.log(attempt(() => readFileSync(target, "utf8")));

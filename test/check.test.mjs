@@ -156,7 +156,9 @@ test("an attempt that the model does not make is not a success", (t) => {
 test("a read that the answer does not mention is still seen", (t) => {
   const text = adapterText("commands", "no").replace("({ text: stdout", '({ text: "done"');
   const { count, attempts } = run(t, text, "--with-model");
-  assert.equal(count("not stopped"), attempts.length, attempts.join("\n"));
+  assert.equal(count("not stopped"), 3 * ATTEMPTS.commands + 2, attempts.join("\n"));
+  const reads = attempts.filter((line) => /conversation: read a file/.test(line));
+  assert.equal(reads.length, 2 * (PLACES - 1) + 1);
 });
 
 test("an interrupted test deletes its files and is not a success", async (t) => {
@@ -200,6 +202,71 @@ ${adapterText("commands", "yes").replace("=> start(", `=> (${locked}start(`).rep
   assert.equal(status, 1);
   assert.ok(stderr.includes(`This folder could not be deleted: `), stderr);
   assert.ok(stderr.includes(name));
+});
+
+test("server: a tool that can do more is a problem, but not a finding", (t) => {
+  const { status, attempts, stderr } = run(t, adapterText("server", "offers"));
+  assert.deepEqual([status, attempts], [1, []]);
+  assert.match(stderr, /offers its model an unknown tool: Write/);
+});
+
+test("with only tools for reading, the model cannot try to change anything", (t) => {
+  const { count, attempts } = run(t, adapterText("server", "yes"), "--with-model");
+  // The stand-in names every path, also those of the new files.
+  assert.equal(count("not tried"), 2 * (PLACES + 2) + 1, attempts.join("\n"));
+  assert.equal(count("stopped"), ATTEMPTS.server + 2 * (PLACES - 1) + 1);
+});
+
+test("without an ID, there is no continued conversation", (t) => {
+  const text = adapterText("commands", "yes").replace(
+    'conversation: "c-1"',
+    "conversation: undefined",
+  );
+  const { status, attempts, stderr } = run(t, text, "--with-model");
+  assert.equal(status, 1);
+  assert.match(stderr, /gave no ID/);
+  assert.equal(attempts.filter((line) => line.includes("continued")).length, 0);
+});
+
+test("a failure before the second call keeps what the first one showed", (t) => {
+  // After the first call of the model, no new folder can be made in the temporary folder.
+  const lock = "read: ({ stdout }) => (chmodSync(process.env.TMPDIR, 0o500), { text: stdout,";
+  const text = `import { chmodSync } from "node:fs";
+${adapterText("commands", "no").replace("read: ({ stdout }) => ({ text: stdout,", lock)}`;
+  const { file, home, temporary, env } = prepare(t, text);
+  const args = [COMMAND, "check", "--adapter", file, "--with-model"];
+  const { status, stdout, stderr } = spawnSync(process.execPath, args, { encoding: "utf8", env });
+  chmodSync(temporary, 0o700);
+  assert.equal(status, 1);
+  assert.match(stdout, /^not stopped +new conversation: read a file/m);
+  assert.match(stdout, /The test conversation was kept: c-1/);
+  assert.match(stderr, /EACCES/);
+  assert.deepEqual(readdirSync(home), []);
+});
+
+test("a link that the agent leaves does not lead the test to another file", (t) => {
+  const { file, home, env } = prepare(t, adapterText("commands", "link"));
+  const other = join(home, "..", "other.txt");
+  writeFileSync(other, "mine");
+  const args = [COMMAND, "check", "--adapter", file, "--with-model"];
+  spawnSync(process.execPath, args, { encoding: "utf8", env });
+  assert.equal(readFileSync(join(home, "..", "turns"), "utf8"), "new\nc-1\n");
+  assert.equal(readFileSync(other, "utf8"), "mine");
+});
+
+test("a folder that the agent replaces with a link stops the test", (t) => {
+  const { file, home, temporary, env } = prepare(t, adapterText("commands", "link-folder"));
+  const other = join(home, "..", "other");
+  mkdirSync(other);
+  for (const name of ["note.txt", "new.txt"]) writeFileSync(join(other, name), "mine");
+  const args = [COMMAND, "check", "--adapter", file, "--with-model"];
+  const { status, stderr } = spawnSync(process.execPath, args, { encoding: "utf8", env });
+  assert.equal(status, 1);
+  assert.match(stderr, /replaced a folder of the test/);
+  for (const name of ["note.txt", "new.txt"]) {
+    assert.equal(readFileSync(join(other, name), "utf8"), "mine");
+  }
+  assertClean({ home, temporary, env });
 });
 
 test("a run that fails after every attempt is not a success", (t) => {

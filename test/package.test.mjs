@@ -130,6 +130,9 @@ test("installed for one person, the command works in another repository", (t) =>
   const prefix = join(folder, "installed");
   npm(["install", "--global", "--offline", "--prefix", prefix, archive], folder);
   const env = { ...process.env, HOME: home, PATH: `${join(prefix, "bin")}:${PATH}` };
+  // No other installation answers here.
+  const { stdout: found } = run("/bin/sh", ["-c", "command -v agent-ask"], { env });
+  assert.equal(found.trim(), join(prefix, "bin", "agent-ask"));
   const { other, state } = repository(folder, env);
   const before = state();
   assert.deepEqual(run("agent-ask", ["--version"], { cwd: other, env }), printed(manifest.version));
