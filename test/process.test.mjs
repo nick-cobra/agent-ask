@@ -69,7 +69,17 @@ describe("the end of the agent and of its escaped child", { concurrency: true },
 
   for (const name of ["SIGINT", "SIGTERM", "SIGHUP"]) {
     test(`after ${name} to the command`, async (t) => {
+      // Nothing stays when the test fails. This reads the record before the folder is deleted.
+      let child;
+      let known = () => [];
+      t.after(() => {
+        const [start] = known();
+        for (const number of [child?.pid, start?.pid, start?.child]) {
+          if (number && isAlive(number)) process.kill(number, "SIGKILL");
+        }
+      });
       const { folder, record, starts } = testFolder(t);
+      known = starts;
       const scenario = JSON.stringify({ record, escape: true, hang: true });
       const helper = new URL("../test-support/stand-in.mjs", import.meta.url).href;
       const adapterFile = join(folder, "adapter.mjs");
@@ -77,19 +87,12 @@ describe("the end of the agent and of its escaped child", { concurrency: true },
         adapterFile,
         `import { standInAdapter } from ${JSON.stringify(helper)};\nexport default standInAdapter(${scenario});\n`,
       );
-      const child = spawn(command, ["--adapter", adapterFile, "Q"], {
+      child = spawn(command, ["--adapter", adapterFile, "Q"], {
         stdio: ["ignore", "ignore", "pipe"],
       });
       let errorOutput = "";
       child.stderr.on("data", (data) => (errorOutput += data));
       const closed = new Promise((resolve) => child.once("close", resolve));
-      // Nothing stays when the test fails.
-      t.after(() => {
-        const { pid, child: escaped } = starts()[0] ?? {};
-        for (const number of [child.pid, pid, escaped]) {
-          if (number && isAlive(number)) process.kill(number, "SIGKILL");
-        }
-      });
       const [start] = await until(() => starts().length > 0 && starts());
       const begin = Date.now();
       child.kill(name);

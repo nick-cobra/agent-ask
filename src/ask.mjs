@@ -522,8 +522,8 @@ function judge({ code, outcome }, { text, cut, options }) {
   if (code === "output-too-large") {
     // Without a long answer, only the notes of the agent were too long. When the adapter
     // cannot read what the limit has cut, the last line shows which of them it was.
-    const last = outcome.unread ? outcome.text.slice(outcome.text.lastIndexOf("\n") + 1) : text;
-    return cut && Buffer.byteLength(last) >= MAX_ANSWER_BYTES
+    const lastLine = () => outcome.text.slice(outcome.text.lastIndexOf("\n") + 1);
+    return cut && (!outcome.unread || Buffer.byteLength(lastLine()) > MAX_ANSWER_BYTES)
       ? { code: "answer-too-large" }
       : { code: "other", detail: "It printed more than 64 MB." };
   }

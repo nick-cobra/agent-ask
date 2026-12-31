@@ -11,11 +11,15 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
+import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { ask } from "../src/index.mjs";
 import { standInAdapter, testFolder, until } from "../test-support/stand-in.mjs";
 
 const command = fileURLToPath(new URL("../bin/agent-ask.mjs", import.meta.url));
+
+/** So that a command that does not end fails its test. */
+const late = () => wait(20_000, "too late", { ref: false });
 
 function adapterFile(folder, scenario) {
   const helper = new URL("../test-support/stand-in.mjs", import.meta.url).href;
@@ -135,7 +139,7 @@ await new Promise(() => {});\n`;
     const closed = new Promise((resolve) => child.once("close", resolve));
     await until(() => existsSync(file("loading")));
     child.kill("SIGTERM");
-    assert.equal(await closed, 1);
+    assert.equal(await Promise.race([closed, late()]), 1);
     if (more.length > 0) assert.equal(JSON.parse(output).failure.code, "cancelled");
     else assert.equal(output, "agent-ask: cancelled: The call was cancelled.\n");
   }
@@ -341,7 +345,7 @@ test(
     child.stdin.write(" \n");
     await until(() => existsSync(loaded));
     child.kill("SIGTERM");
-    assert.equal(await closed, 1);
+    assert.equal(await Promise.race([closed, late()]), 1);
     assert.equal(errorOutput, "agent-ask: cancelled: The call was cancelled.\n");
     assert.equal(wasStarted(), false);
   },
