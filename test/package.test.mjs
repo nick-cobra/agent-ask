@@ -31,7 +31,7 @@ test("--version prints the version in package.json", () => {
 });
 
 test("the package exports only its public parts", () => {
-  assert.deepEqual(Object.keys(api).sort(), ["ask", "failureCodes", "version"]);
+  assert.deepEqual(Object.keys(api).sort(), ["adapters", "ask", "failureCodes", "version"]);
   assert.equal(api.version, manifest.version);
 });
 

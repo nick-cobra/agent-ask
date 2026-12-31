@@ -1,0 +1,51 @@
+#!/usr/bin/env node
+// Plays the program of Codex. What it does comes from scenario.json beside it,
+// and what it got goes to record.jsonl.
+const fs = require("node:fs");
+const { join } = require("node:path");
+
+const folder = __dirname;
+const scenario = JSON.parse(fs.readFileSync(join(folder, "scenario.json"), "utf8"));
+const args = process.argv.slice(2);
+if (args[0] === "--version") {
+  console.log(`codex-cli ${scenario.version ?? "0.180.0"}`);
+  process.exit(0);
+}
+const home = process.env.CODEX_HOME;
+const settings = Object.fromEntries(
+  fs.readdirSync(home).map((name) => [name, fs.lstatSync(join(home, name)).isSymbolicLink()]),
+);
+const schemaFile = args[args.indexOf("--output-schema") + 1];
+const record = {
+  args,
+  home,
+  userHome: process.env.HOME,
+  settings,
+  mode: fs.statSync(home).mode & 0o777,
+  cwd: process.cwd(),
+  cwdFiles: fs.readdirSync("."),
+  schema: args.includes("--output-schema") ? JSON.parse(fs.readFileSync(schemaFile, "utf8")) : null,
+  images: args.flatMap((arg, index) =>
+    args[index - 1] === "--image" ? [[arg, fs.readFileSync(arg, "utf8")]] : [],
+  ),
+  question: fs.readFileSync(0, "utf8"),
+};
+fs.appendFileSync(join(folder, "record.jsonl"), `${JSON.stringify(record)}\n`);
+while (scenario.waitForFile && !fs.existsSync(join(folder, scenario.waitForFile))) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+}
+// As FileAuthStorage::write in codex-rs/login/src/auth/storage.rs: it follows the
+// link, writes a new file beside the original and renames it over the original.
+if (scenario.renew) {
+  // The last line of the question shows which call wrote something.
+  const call = record.question.trim().split("\n").at(-1);
+  // The lock is opened through its link too, and is made at the original.
+  fs.appendFileSync(join(home, "auth.lock"), call);
+  const original = fs.realpathSync(join(home, "auth.json"));
+  fs.writeFileSync(`${original}.${process.pid}`, `${scenario.renew} by ${call}`);
+  fs.renameSync(`${original}.${process.pid}`, original);
+}
+for (const event of scenario.events ?? []) console.log(JSON.stringify(event));
+if (scenario.errorOutput) console.error(scenario.errorOutput);
+if (scenario.hang) setInterval(() => {}, 1000);
+process.exitCode = scenario.exitCode ?? 0;

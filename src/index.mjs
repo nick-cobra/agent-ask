@@ -6,4 +6,5 @@ export const version = JSON.parse(
 ).version;
 
 export { ask } from "./ask.mjs";
+export { adapters } from "./adapters/index.mjs";
 export { failureCodes } from "./result.mjs";

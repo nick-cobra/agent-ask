@@ -5,15 +5,17 @@ import { parseArgs } from "node:util";
 import { WrongUse } from "./adapter.mjs";
 import { readTextFile } from "./file.mjs";
 import { MAX_QUESTION_BYTES } from "./ask.mjs";
-import { ask, version } from "./index.mjs";
+import { adapters, ask, version } from "./index.mjs";
 import { failureText, withoutControl } from "./result.mjs";
 
 const HELP = `agent-ask: ask an AI coding agent for an opinion, without letting it change anything.
 
-Usage: agent-ask --adapter FILE [options] "QUESTION"
+Usage: agent-ask --agent NAME [options] "QUESTION"
+       agent-ask --adapter FILE [options] "QUESTION"
 A long question can come from the standard input instead.
 
-  --adapter FILE        the adapter of the agent, a JavaScript module
+  --agent NAME          the agent: ${Object.keys(adapters).join(", ")}
+  --adapter FILE        another agent, through its adapter, a JavaScript module
   --folder DIR          a folder that the agent may read (repeatable)
   --image FILE          an image that the agent must look at (repeatable)
   --instructions FILE   a text that is put before the question (repeatable)
@@ -29,6 +31,7 @@ A long question can come from the standard input instead.
 `;
 
 const OPTIONS = {
+  agent: { type: "string" },
   adapter: { type: "string" },
   folder: { type: "string", multiple: true },
   image: { type: "string", multiple: true },
@@ -105,8 +108,12 @@ const NOT_LOADED = {
   request() {},
 };
 
-async function loadAdapter(file) {
-  if (!file) throw new WrongUse("--adapter is missing");
+async function loadAdapter(name, file) {
+  if (Boolean(name) === Boolean(file)) throw new WrongUse("use either --agent or --adapter");
+  if (name) {
+    if (!Object.hasOwn(adapters, name)) throw new WrongUse(`unknown agent: ${name}`);
+    return adapters[name];
+  }
   try {
     return (await import(pathToFileURL(resolve(file)))).default;
   } catch (error) {
@@ -119,7 +126,7 @@ async function readCall(values, positionals, { stdin, signal }) {
   const seconds = values.timeout === undefined ? undefined : Number(values.timeout);
   if (seconds !== undefined && !(seconds > 0))
     throw new WrongUse("--timeout needs seconds above 0");
-  const adapter = await untilAbort(loadAdapter(values.adapter), signal, NOT_LOADED);
+  const adapter = await untilAbort(loadAdapter(values.agent, values.adapter), signal, NOT_LOADED);
   const schema = values.schema === undefined ? undefined : await readJson(values.schema);
   if (positionals.length === 0 && stdin.isTTY) throw new WrongUse("the question is missing");
   return {
