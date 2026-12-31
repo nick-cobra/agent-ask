@@ -1,4 +1,4 @@
-import { copyFile, lstat, mkdir } from "node:fs/promises";
+import { copyFile, lstat, mkdir, readdir } from "node:fs/promises";
 import { extname, join, relative, sep } from "node:path";
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -56,4 +56,13 @@ export async function createKeptFolder(home, path) {
     folder = join(folder, name);
     await createFolder(folder);
   }
+}
+
+/** An agent can read its working folder, so nothing that the caller did not give may be there. */
+export async function checkEmpty(folder) {
+  // The name helps with a hidden file, such as .DS_Store from the Finder of macOS.
+  const [name] = await readdir(folder);
+  // The caller gets only the last line, so a line break in a name must not start one.
+  const shown = [name ?? "", folder].map((text) => JSON.stringify(text).slice(1, -1));
+  if (name) throw new Error(`This folder must be empty, but it has ${shown[0]}: ${shown[1]}`);
 }

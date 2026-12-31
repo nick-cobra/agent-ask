@@ -15,14 +15,14 @@ You need macOS, Node.js 22 or later, and at least one of the two agents, signed 
 **For yourself**, as a command that works in every folder:
 
 ```sh
-npm install --global github:nick-cobra/agent-ask#v0.1.0
+npm install --global github:nick-cobra/agent-ask#v0.1.1
 agent-ask --agent codex "What is a monad? One sentence."
 ```
 
 **For a project**, with a fixed version for everybody who works on it:
 
 ```sh
-npm install --save-dev github:nick-cobra/agent-ask#v0.1.0
+npm install --save-dev github:nick-cobra/agent-ask#v0.1.1
 npx agent-ask --agent claude --folder src "Which file here is the hardest to understand?"
 ```
 
@@ -79,13 +79,15 @@ else console.error(result.failure.code, result.failure.message);
 | `ok`                 | true for an answer                                                              |
 | `answer`             | the text, or the JSON value when there is a schema                              |
 | `failure`            | after a failure: `code`, `message`, `agentState`, `agentError`, `uncheckedText` |
-| `answeredModel`      | the model that answered, or `not reported`                                      |
+| `answeredModel`      | the model that answered, all in order (`a, b`) if several, or `not reported`    |
 | `agentVersion`       | the version of the agent                                                        |
 | `usage`              | what the agent says about its use, unchanged                                    |
 | `conversation`       | the ID of a kept conversation                                                   |
 | `turnStored`         | `yes`, `no`, or `unknown` after a failure                                       |
 | `remainingProcesses` | processes that could not be ended, normally none                                |
 | `remainingFolder`    | a temporary folder that could not be deleted, normally null                     |
+
+When several models of Claude answered, `answeredModel` names each of them once, in the order of their first message. With a requested model, such a call fails.
 
 `agentState` says whether the agent has seen the question: `never-started`, `stopped` or `ended`. `uncheckedText` is what the agent wrote before the failure. Nobody has checked it. `agentError` is the last line of the agent's own error text. It is empty when this line contains private text, see [below](#what-it-does-not-protect-against).
 
@@ -99,7 +101,7 @@ The question and the instruction files together can have up to 8 MB. When `remai
 | `version-not-supported`  | The limits of this version were not tested on this system.         |
 | `signed-out`             | Sign in with the agent's own program first.                        |
 | `limit-reached`          | The usage limit of your account is reached.                        |
-| `model-not-available`    | The requested model did not answer.                                |
+| `model-not-available`    | The requested model did not answer, or another one answered too.   |
 | `timed-out`              | The time was over.                                                 |
 | `cancelled`              | The caller cancelled, for example with Ctrl+C.                     |
 | `schema-not-supported`   | The schema uses something that is not supported. Nothing was sent. |

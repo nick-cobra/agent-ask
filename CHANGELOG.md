@@ -5,6 +5,13 @@ All notable changes to this library are recorded here. Releases are tagged
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-31
+
+- Refuse a call to Codex when its working folder is not empty. Codex could read a file that another program left there. The folder is now read-only too.
+- Name every model of Claude that wrote a message of the call in `answeredModel`. A call with a requested model fails when another one wrote a part of it.
+
+These versions passed `agent-ask check` on macOS: Codex 0.180.0-alpha.5.1 and Claude Code 2.1.337.
+
 ## [0.1.0] - 2026-12-31
 
 - Add `agent-ask check --agent NAME`. It tests the limits of an installed agent on this computer, and with `--with-model` also with its real model.

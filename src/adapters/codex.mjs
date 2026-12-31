@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import { readlink, realpath, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, readlink, realpath, stat, symlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
+  checkEmpty,
   copyImages,
   createFolder,
   createKeptFolder,
@@ -144,6 +145,13 @@ async function prepare(call) {
   // Codex goes back to this folder when a conversation is continued, so it must stay.
   const cwd = join(base, "work");
   await createFolder(cwd);
+  // Nobody can put a file there from here on.
+  await chmod(cwd, 0o500);
+  await checkEmpty(cwd).catch(async (error) => {
+    // The user must be able to remove what is there.
+    await chmod(cwd, 0o700);
+    throw error;
+  });
   const images = call.images.length > 0 ? (await copyImages(call)).copies : [];
   const args = ["exec", ...(call.conversation ? ["resume"] : [])];
   // Codex would take a text directly after an image as one more image.

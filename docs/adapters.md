@@ -69,6 +69,8 @@ When the agent cannot be asked, for example because nobody is signed in, `prepar
 | `usage`        | What the agent says about its use, unchanged.        |
 | `error`        | Only after a failure: `{ code, text }`.              |
 
+When several models answered in one call, `model` names each of them once, in the order of their first message, as in `a, b, c`. Then it equals no requested model, and `isAlias` should return false. The adapter for Claude does this. It counts the messages of the main conversation, not those of subagents.
+
 Half a second is the limit for a promise. A reader that works without a pause cannot be stopped, so its answer counts also when it takes longer.
 
 All of this is plain data. A property must not give a new value each time it is read, and nothing in it may be a promise.
