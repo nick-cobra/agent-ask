@@ -365,11 +365,11 @@ async function readInstructions({ question, instructions }) {
   const texts = [];
   let rest = MAX_QUESTION_BYTES - Buffer.byteLength(question);
   for (const path of instructions) {
+    if (rest < 0) break;
     const text = await readTextFile(path, rest).catch(() => {
       throw new WrongUse(`file cannot be read: ${path}`);
     });
     rest = text === null ? -1 : rest - Buffer.byteLength(text);
-    if (rest < 0) break;
     texts.push(text);
   }
   if (rest < 0) throw new WrongUse("the question and its instruction files have more than 8 MB");
@@ -708,8 +708,8 @@ async function askRemote(adapter, call, { deadline, signal, onStart }) {
       .finally(end)
       .then((outcome) => checkOutcome(outcome))
       .catch((error) => checkOutcome({ error: { text: textOf(error) } }));
-    // An answer that is there at once has ended before anything that the caller does now.
-    await null;
+    // By then, every answer that needs no waiting has ended before the caller does anything.
+    await new Promise((resolve) => setImmediate(resolve));
     onStart();
     await Promise.race([answer, stopped]);
     // An adapter that ends properly after the abort can still report what it has.

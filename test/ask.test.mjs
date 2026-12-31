@@ -999,14 +999,19 @@ test("the check of a large answer has a limit of time, and a right one passes", 
   const list = { ...schema, properties: { good: { type: "array", items } } };
   const text = JSON.stringify({ good: Array.from({ length: 1_000_001 }, (_, index) => index) });
   let startClock;
+  let begin;
+  // The clock stands still, and the work is measured: all of it fits into the second.
   const readAtOnce = () => {
     startClock = stopClock(t);
+    begin = workMs();
     return { text };
   };
   const adapter = standInAdapter({ record }, { read: readAtOnce });
   const right = await ask({ adapter, question: "Q", schema: list });
+  const work = workMs() - begin;
   startClock();
   assert.equal(right.ok, true);
+  assert.ok(work < 1_000, `${work} ms`);
   // The clock runs fast from the moment in which the answer is there.
   const read = () => {
     let now = performance.now();
@@ -1248,10 +1253,16 @@ test("over HTTP, nothing changes the state of a request that has ended", async (
   const now = performance.now.bind(performance);
   let pause = 0;
   t.mock.method(performance, "now", () => now() + pause);
-  const atOnce = { name: "a", supports, request: async () => ({ text: "a" }) };
-  const onStart = () => (pause = 60_000);
-  const second = await ask({ adapter: atOnce, question: "Q", onStart, timeoutMs: 30_000 });
-  assert.equal(second.ok, true);
+  const onStart = () => (pause += 60_000);
+  for (const steps of [0, 1, 20]) {
+    const atOnce = async () => {
+      for (let step = 0; step < steps; step++) await null;
+      return { text: "a" };
+    };
+    const adapter = { name: "a", supports, request: atOnce };
+    const second = await ask({ adapter, question: "Q", onStart, timeoutMs: 30_000 });
+    assert.equal(second.ok, true);
+  }
 });
 
 test("over HTTP, an answer after the time is over does not count", async () => {
@@ -1390,8 +1401,9 @@ test("a wrong use throws a TypeError and starts nothing", async (t) => {
   for (const options of [
     { question: "a".repeat(EIGHT_MB + 1) },
     { ...long, instructions: [half, half] },
+    { question: "a".repeat(EIGHT_MB + 1), instructions: [half] },
   ])
-    await assert.rejects(ask({ adapter, ...options }), /TypeError|more than 8 MB/);
+    await assert.rejects(ask({ adapter, ...options }), /more than 8 MB/);
   assert.equal(
     (await ask({ adapter, ...long, signal: AbortSignal.abort() })).failure.code,
     "cancelled",
