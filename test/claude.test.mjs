@@ -410,20 +410,28 @@ test("with a schema, only the structured answer or exactly the JSON is an answer
   const { play } = setUp(t);
   const schema = {
     type: "object",
-    properties: { a: { type: "integer" } },
+    properties: { a: { type: "string" } },
     required: ["a"],
     additionalProperties: false,
   };
-  const json = '{"a":1}';
-  const structured_output = { a: 1 };
+  // Braces and an escaped quote inside a string are part of the answer.
+  const structured_output = { a: 'a { and a } and "hi"' };
+  const json = JSON.stringify(structured_output);
   const cases = {
-    "prose beside a structured answer": [{ result: 'Like {"a":2}.', structured_output }, "answer"],
+    "prose beside a structured answer": [
+      { result: 'Like {"a":"2"}.', structured_output },
+      "answer",
+    ],
     "exactly the JSON": [{ result: json }, "answer"],
     prose: [{ result: "I found nothing." }, "schema-mismatch"],
     "JSON after prose": [{ result: `Here it is: ${json}` }, "schema-mismatch"],
     "JSON in a code fence": [{ result: `\`\`\`json\n${json}\n\`\`\`` }, "schema-mismatch"],
     "no answer": [{}, "schema-mismatch"],
-    "an error with an object": [{ is_error: true, result: { a: 1 }, structured_output }, "other"],
+    "an object that is not in its field": [{ result: structured_output }, "schema-mismatch"],
+    "an error with an object": [
+      { is_error: true, result: structured_output, structured_output },
+      "other",
+    ],
     "an error with null": [{ is_error: true, result: null, structured_output }, "other"],
     "an error without a text": [{ is_error: true, result: "", structured_output }, "other"],
   };
@@ -431,7 +439,7 @@ test("with a schema, only the structured answer or exactly the JSON is an answer
     play({ events: [says("Done."), { type: "result", is_error: false, ...result }] });
     const { ok, answer, failure } = await ask({ adapter: claude, question: "Q", schema });
     assert.equal(ok ? "answer" : failure.code, expected, name);
-    if (ok) assert.deepEqual(answer, { a: 1 }, name);
+    if (ok) assert.deepEqual(answer, structured_output, name);
   }
 });
 
