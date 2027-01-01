@@ -468,7 +468,7 @@ test("a message before the result is not the answer when the result has none", a
 
 test("another system and an untested version are refused", async (t) => {
   const { starts, play } = setUp(t);
-  for (const version of ["2.1.336", "2.2.0", "3.1.337", "unknown"]) {
+  for (const version of ["2.1.336", "2.0.999", "2.2.0", "3.1.337", "unknown"]) {
     play({ version });
     const { failure } = await ask({ adapter: claude, question: "Q" });
     assert.equal(failure.code, "version-not-supported", version);
