@@ -443,6 +443,29 @@ test("with a schema, only the structured answer or exactly the JSON is an answer
   }
 });
 
+test("a message before the result is not the answer when the result has none", async (t) => {
+  const { play } = setUp(t);
+  const fitting = { a: 1 };
+  const schemaOfA = {
+    type: "object",
+    properties: { a: { type: "integer" } },
+    required: ["a"],
+    additionalProperties: false,
+  };
+  for (const result of [{}, { result: fitting }]) {
+    play({
+      events: [says(JSON.stringify(fitting)), { type: "result", is_error: false, ...result }],
+    });
+    for (const [schema, code] of [
+      [schemaOfA, "schema-mismatch"],
+      [undefined, "other"],
+    ]) {
+      const { failure } = await ask({ adapter: claude, question: "Q", schema });
+      assert.equal(failure?.code, code);
+    }
+  }
+});
+
 test("another system and an untested version are refused", async (t) => {
   const { starts, play } = setUp(t);
   for (const version of ["2.1.336", "2.2.0", "3.1.337", "unknown"]) {
