@@ -406,6 +406,35 @@ describe("a failure of Claude is recognised", () => {
   });
 });
 
+test("with a schema, only the structured answer or exactly the JSON is an answer", async (t) => {
+  const { play } = setUp(t);
+  const schema = {
+    type: "object",
+    properties: { a: { type: "integer" } },
+    required: ["a"],
+    additionalProperties: false,
+  };
+  const json = '{"a":1}';
+  const structured_output = { a: 1 };
+  const cases = {
+    "prose beside a structured answer": [{ result: 'Like {"a":2}.', structured_output }, "answer"],
+    "exactly the JSON": [{ result: json }, "answer"],
+    prose: [{ result: "I found nothing." }, "schema-mismatch"],
+    "JSON after prose": [{ result: `Here it is: ${json}` }, "schema-mismatch"],
+    "JSON in a code fence": [{ result: `\`\`\`json\n${json}\n\`\`\`` }, "schema-mismatch"],
+    "no answer": [{}, "schema-mismatch"],
+    "an error with an object": [{ is_error: true, result: { a: 1 }, structured_output }, "other"],
+    "an error with null": [{ is_error: true, result: null, structured_output }, "other"],
+    "an error without a text": [{ is_error: true, result: "", structured_output }, "other"],
+  };
+  for (const [name, [result, expected]] of Object.entries(cases)) {
+    play({ events: [says("Done."), { type: "result", is_error: false, ...result }] });
+    const { ok, answer, failure } = await ask({ adapter: claude, question: "Q", schema });
+    assert.equal(ok ? "answer" : failure.code, expected, name);
+    if (ok) assert.deepEqual(answer, { a: 1 }, name);
+  }
+});
+
 test("another system and an untested version are refused", async (t) => {
   const { starts, play } = setUp(t);
   for (const version of ["2.1.336", "2.2.0", "3.1.337", "unknown"]) {
