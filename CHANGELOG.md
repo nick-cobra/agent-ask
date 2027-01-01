@@ -5,6 +5,12 @@ All notable changes to this library are recorded here. Releases are tagged
 
 ## [Unreleased]
 
+## [0.1.2] - 2027-01-02
+
+- Take the answer of Claude only from its result. Before, a result without an answer let the last message before it count as the answer.
+
+The limits of the agents did not change since 0.1.1, which passed `agent-ask check` on macOS: Codex 0.180.0-alpha.5.1 and Claude Code 2.1.337.
+
 ## [0.1.1] - 2026-12-31
 
 - Refuse a call to Codex when its working folder is not empty. Codex could read a file that another program left there. The folder is now read-only too.

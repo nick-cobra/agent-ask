@@ -125,6 +125,8 @@ function read({ stdout, stderr, exitCode, tooLarge }) {
     if (result.structured_output !== undefined) {
       outcome.text = JSON.stringify(result.structured_output);
     } else if (typeof result.result === "string") outcome.text = result.result;
+    // Without an answer in its result, Claude gave none. A message before it is not one.
+    else if (exitCode === 0 && !result.is_error) outcome.text = "";
   }
   if (exitCode !== 0 || !result || result.is_error) {
     // Only an error result has the text of an error. Any other one is the answer.

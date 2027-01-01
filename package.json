@@ -1,6 +1,6 @@
 {
   "name": "agent-ask",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Ask an AI coding agent for an opinion, safely: it can read what you give it and change nothing.",
   "type": "module",
   "license": "MIT",
