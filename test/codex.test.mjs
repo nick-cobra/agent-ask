@@ -503,6 +503,29 @@ test("versions are ordered as in Semantic Versioning", () => {
   assert.equal(isTestedVersion("1.3.0", "1.2.0"), false);
 });
 
+test("with a schema, a successful call without exactly the JSON has no answer", async (t) => {
+  const { play } = setUp(t);
+  const schema = {
+    type: "object",
+    properties: { a: { type: "string" } },
+    required: ["a"],
+    additionalProperties: false,
+  };
+  const says = (text) => ({ type: "item.completed", item: { type: "agent_message", text } });
+  const cases = {
+    "no message": [[], ""],
+    "an empty message": [[says("")], ""],
+    "JSON in a code fence": [[says('```json\n{"a":"b"}\n```')], '```json\n{"a":"b"}\n```'],
+  };
+  for (const [name, [messages, text]] of Object.entries(cases)) {
+    play({ events: [answered[0], ...messages, answered.at(-1)] });
+    const { ok, answer, failure } = await ask({ adapter: codex, question: "Q", schema });
+    assert.deepEqual([ok, answer], [false, null], name);
+    assert.equal(failure.code, "schema-mismatch", name);
+    assert.equal(failure.uncheckedText, text, name);
+  }
+});
+
 test("an answer that the limit of the output has cut is too long", () => {
   const cut = (item, tooLarge = true) => {
     const event = JSON.stringify({ type: "item.completed", item: { id: "item_1", ...item } });
