@@ -423,6 +423,7 @@ test("with a schema, only the structured answer or exactly the JSON is an answer
       "answer",
     ],
     "exactly the JSON": [{ result: json }, "answer"],
+    "no word about an error": [{ is_error: undefined, structured_output }, "answer"],
     prose: [{ result: "I found nothing." }, "schema-mismatch"],
     "JSON after prose": [{ result: `Here it is: ${json}` }, "schema-mismatch"],
     "JSON in a code fence": [{ result: `\`\`\`json\n${json}\n\`\`\`` }, "schema-mismatch"],
